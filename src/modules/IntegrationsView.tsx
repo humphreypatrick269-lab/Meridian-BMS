@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { ExternalLink, RefreshCw } from 'lucide-react';
 import { useSubscription } from '../context/SubscriptionContext';
 import { UpgradeGate } from '../components/UpgradeGate';
 import { Button, PageHeader, StatusText } from '../components/ui';
@@ -7,12 +7,27 @@ import type { ModuleKey } from '../lib/types';
 
 interface HealthStatus {
   ok: boolean;
+  version?: string;
   aiConfigured: boolean;
+  aiProviders?: { id: string; configured: boolean }[];
   authConfigured: boolean;
   billing?: {
     flutterwaveConfigured: boolean;
     flutterwaveEnvironment: string;
     webhookConfigured: boolean;
+  };
+  googlePay?: {
+    enabled: boolean;
+    status: string;
+    reason: string;
+  };
+  storage?: {
+    activeBackend: string;
+    schemaVersion: number;
+    durableMultiInstance: boolean;
+    firestoreAdminReady: boolean;
+    notes: string;
+    backupCount: number;
   };
   models?: { fast: string; deep: string };
 }
@@ -46,22 +61,49 @@ export function IntegrationsView({ onNavigate }: { onNavigate?: (mod: ModuleKey)
   const flwEnv = health?.billing?.flutterwaveEnvironment || providerStatus?.flutterwaveEnvironment || 'simulated_sandbox';
   const apiEntitled = hasFeature('api_integrations');
 
+  const isAiConfigured = (id: string) =>
+    health?.aiProviders?.find((p) => p.id === id)?.configured ?? false;
+
   const services = [
     {
       name: 'Gemini AI Intelligence',
       category: 'AI Provider',
-      status: health?.aiConfigured ? 'active' : 'inactive',
-      detail: health?.aiConfigured
-        ? `Server-side adapter ready (${health.models?.fast || 'gemini-3.5-flash-lite'} & ${health.models?.deep || 'gemini-helium'}).`
+      status: health?.aiConfigured && isAiConfigured('gemini') ? 'active' : 'inactive',
+      detail: isAiConfigured('gemini')
+        ? `Server-side adapter ready (${health?.models?.fast || 'gemini-3.5-flash-lite'} & ${health?.models?.deep || 'gemini-helium'}) with deterministic analytics & schema output.`
         : 'Server GEMINI_API_KEY is not configured in environment secrets.',
+    },
+    {
+      name: 'OpenAI (GPT-4o / Mini)',
+      category: 'Multi-Provider AI',
+      status: isAiConfigured('openai') ? 'active' : 'draft',
+      detail: isAiConfigured('openai')
+        ? 'Server OPENAI_API_KEY detected. Ready for Enterprise multi-provider routing.'
+        : 'Adapter implemented in server/ai/provider.ts. Inactive until OPENAI_API_KEY is added to server secrets.',
+    },
+    {
+      name: 'Anthropic (Claude 3.5)',
+      category: 'Multi-Provider AI',
+      status: isAiConfigured('anthropic') ? 'active' : 'draft',
+      detail: isAiConfigured('anthropic')
+        ? 'Server ANTHROPIC_API_KEY detected. Ready for Enterprise multi-provider routing.'
+        : 'Adapter implemented in server/ai/provider.ts. Inactive until ANTHROPIC_API_KEY is added to server secrets.',
     },
     {
       name: 'Firebase Authentication & Firestore',
       category: 'Core Database & Auth',
       status: health?.authConfigured ? 'active' : 'inactive',
       detail: health?.authConfigured
-        ? 'Live multi-tenant Firestore persistence and verified Google Sign-In active.'
+        ? 'Live multi-tenant Firestore persistence, security rules, and verified Google Sign-In active.'
         : 'Firebase configuration missing on server.',
+    },
+    {
+      name: 'SaaS Billing Storage Engine',
+      category: 'Billing Durability',
+      status: health?.storage?.durableMultiInstance ? 'active' : 'draft',
+      detail: health?.storage
+        ? `Backend: ${health.storage.activeBackend} (schema v${health.storage.schemaVersion}, ${health.storage.backupCount} SHA-256 backups). ${health.storage.notes}`
+        : 'Mutex-serialized atomic local JSON store with SHA-256 backups.',
     },
     {
       name: 'Flutterwave Billing Gateway',
@@ -69,19 +111,13 @@ export function IntegrationsView({ onNavigate }: { onNavigate?: (mod: ModuleKey)
       status: flwConfigured ? 'active' : 'draft',
       detail: flwConfigured
         ? `Server keys configured (${flwEnv}). Webhook hash verification ${health?.billing?.webhookConfigured ? 'enabled' : 'pending FLW_SECRET_HASH'}.`
-        : 'Server credentials not yet set in environment variables (FLW_SECRET_KEY / FLW_SECRET_HASH). Running in clearly labeled simulated sandbox mode.',
+        : 'Server credentials not yet set (FLW_SECRET_KEY / FLW_SECRET_HASH). Running in clearly labeled simulated sandbox mode.',
     },
     {
       name: 'Google Pay Wallet',
       category: 'Digital Wallet Readiness',
-      status: providerStatus?.googlePayEnabled ? 'active' : 'inactive',
-      detail: providerStatus?.googlePayReason || 'Disabled (google_pay_enabled = false) pending Uganda merchant eligibility and processor tokenization approval.',
-    },
-    {
-      name: 'OpenAI-Compatible AI Adapter',
-      category: 'AI Provider Slot',
-      status: 'draft',
-      detail: 'Extension interface exists in server/ai/provider.ts. Not configured until server credentials are provided.',
+      status: health?.googlePay?.enabled || providerStatus?.googlePayEnabled ? 'active' : 'inactive',
+      detail: health?.googlePay?.reason || providerStatus?.googlePayReason || 'Disabled (google_pay_enabled = false) pending Uganda merchant eligibility and processor tokenization approval.',
     },
     {
       name: 'Email / SMTP Notifications',
@@ -101,12 +137,23 @@ export function IntegrationsView({ onNavigate }: { onNavigate?: (mod: ModuleKey)
     <div>
       <PageHeader
         title="Integrations & Runtime Status"
-        subtitle="Honest live status of configured services and extension slots — no simulated connections"
+        subtitle="Honest live status of configured services, multi-provider AI slots, storage durability, and API reference"
         actions={
-          <Button variant="secondary" size="sm" onClick={() => void checkRuntime()} disabled={checking}>
-            <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
-            Check status
-          </Button>
+          <div className="flex items-center gap-2">
+            <a
+              href="/api/docs"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-ink bg-surface border border-line-strong rounded-md hover:bg-secondary transition-colors"
+            >
+              API Docs
+              <ExternalLink className="w-3 h-3" />
+            </a>
+            <Button variant="secondary" size="sm" onClick={() => void checkRuntime()} disabled={checking}>
+              <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
+              Check status
+            </Button>
+          </div>
         }
       />
 

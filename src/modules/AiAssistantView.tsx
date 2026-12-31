@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpRight,
   Check,
   Clock,
@@ -67,6 +68,42 @@ interface AiResponsePayload {
   }[];
   toolTrace: ToolTraceEntry[];
   references: RecordReference[];
+  analytics?: {
+    confidence: 'high' | 'moderate' | 'insufficient_data';
+    confidenceReason: string;
+    recordCountAnalyzed: number;
+    anomalies: {
+      id: string;
+      severity: 'high' | 'medium' | 'low';
+      module: string;
+      title: string;
+      evidence: string;
+      recommendedAction: string;
+    }[];
+    reorderPlan: {
+      sku: string;
+      name: string;
+      onHand: number;
+      reorderLevel: number;
+      recommendedOrderQty: number;
+      estimatedRestockCost: number;
+    }[];
+    estimates: {
+      metric: string;
+      basis: string;
+      estimatedValue: string;
+      confidence: 'high' | 'moderate' | 'insufficient_data';
+      caveat: string;
+    }[];
+  };
+}
+
+interface ProviderOption {
+  id: 'gemini' | 'openai' | 'anthropic';
+  label: string;
+  configured: boolean;
+  envKeyHint?: string;
+  notes?: string;
 }
 
 interface Turn {
@@ -156,12 +193,47 @@ export function AiAssistantView({ onNavigate }: { onNavigate?: (mod: ModuleKey) 
 
   const [tab, setTab] = useState<'workspace' | 'approvals' | 'history'>('workspace');
   const [specialist, setSpecialist] = useState<SpecialistId>('auto');
+  const [provider, setProvider] = useState<'gemini' | 'openai' | 'anthropic'>('gemini');
+  const [availableProviders, setAvailableProviders] = useState<ProviderOption[]>([
+    { id: 'gemini', label: 'Gemini Business Intelligence', configured: true },
+    { id: 'openai', label: 'OpenAI (GPT-4o / Mini)', configured: false, envKeyHint: 'OPENAI_API_KEY' },
+    { id: 'anthropic', label: 'Anthropic (Claude 3.5)', configured: false, envKeyHint: 'ANTHROPIC_API_KEY' },
+  ]);
   const [mode, setMode] = useState<'fast' | 'deep'>('fast');
   const [question, setQuestion] = useState('');
   const [turns, setTurns] = useState<Turn[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [blockedInfo, setBlockedInfo] = useState<{ featureKey: FeatureKey; requiredPlan?: PlanId; message: string } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const loadProviders = async () => {
+      if (!auth.currentUser) return;
+      try {
+        const idToken = await auth.currentUser.getIdToken();
+        const resp = await fetch('/api/ai/providers', {
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+        if (!resp.ok) return;
+        const json = (await resp.json()) as { providers?: ProviderOption[] };
+        if (active && Array.isArray(json.providers) && json.providers.length > 0) {
+          setAvailableProviders(json.providers);
+          const currentOk = json.providers.find((p) => p.id === provider && p.configured);
+          if (!currentOk) {
+            const fallback = json.providers.find((p) => p.configured);
+            if (fallback) setProvider(fallback.id);
+          }
+        }
+      } catch {
+        // Retain honest default provider list
+      }
+    };
+    void loadProviders();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const companyContext = useMemo(
     () =>
@@ -195,7 +267,7 @@ export function AiAssistantView({ onNavigate }: { onNavigate?: (mod: ModuleKey) 
           orgId,
           question: trimmed,
           companyContext,
-          provider: 'gemini',
+          provider,
           specialist,
           mode,
           history: turns.slice(-4).flatMap((t) => [
@@ -385,13 +457,25 @@ export function AiAssistantView({ onNavigate }: { onNavigate?: (mod: ModuleKey) 
               </button>
             )}
             <select
+              aria-label="AI Provider"
+              value={provider}
+              onChange={(e) => setProvider(e.target.value as 'gemini' | 'openai' | 'anthropic')}
+              className="h-8 px-2.5 text-xs font-medium text-ink bg-surface border border-line-strong rounded-md cursor-pointer"
+            >
+              {availableProviders.map((p) => (
+                <option key={p.id} value={p.id} disabled={!p.configured}>
+                  {p.label}{p.configured ? '' : ' (Not configured)'}
+                </option>
+              ))}
+            </select>
+            <select
               aria-label="Analysis speed mode"
               value={mode}
               onChange={(e) => setMode(e.target.value as 'fast' | 'deep')}
               className="h-8 px-2.5 text-xs font-medium text-ink bg-surface border border-line-strong rounded-md cursor-pointer"
             >
-              <option value="fast">Fast Analyst (gemini-3.5-flash-lite)</option>
-              <option value="deep">Deep Reasoning (gemini-helium)</option>
+              <option value="fast">Fast Analyst</option>
+              <option value="deep">Deep Reasoning</option>
             </select>
             {turns.length > 0 && (
               <Button variant="ghost" size="sm" onClick={() => setTurns([])}>
@@ -486,9 +570,110 @@ export function AiAssistantView({ onNavigate }: { onNavigate?: (mod: ModuleKey) 
 
                 <div className="p-5 space-y-5">
                   <div>
-                    <h3 className="text-[11px] font-semibold uppercase tracking-[0.05em] text-zinc-500 mb-1.5">Executive Synthesis</h3>
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                      <h3 className="text-[11px] font-semibold uppercase tracking-[0.05em] text-zinc-500">Executive Synthesis</h3>
+                      {turn.response.analytics && (
+                        <span
+                          title={turn.response.analytics.confidenceReason}
+                          className={`text-[10.5px] font-semibold px-2 py-0.5 rounded uppercase tracking-[0.04em] ${
+                            turn.response.analytics.confidence === 'high'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : turn.response.analytics.confidence === 'moderate'
+                                ? 'bg-amber-50 text-amber-700'
+                                : 'bg-zinc-100 text-zinc-600'
+                          }`}
+                        >
+                          Confidence: {turn.response.analytics.confidence.replace('_', ' ')} ({turn.response.analytics.recordCountAnalyzed} recs)
+                        </span>
+                      )}
+                    </div>
                     <p className="text-[13.5px] text-zinc-800 leading-[1.65]">{turn.response.executiveSummary}</p>
+                    {turn.response.analytics?.confidenceReason && (
+                      <p className="text-[11.5px] text-zinc-500 mt-1">{turn.response.analytics.confidenceReason}</p>
+                    )}
                   </div>
+
+                  {/* Deterministic Anomalies */}
+                  {turn.response.analytics && turn.response.analytics.anomalies.length > 0 && (
+                    <div className="pt-3 border-t border-[#F0EEE9] space-y-2">
+                      <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.05em] text-amber-700">
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        Automated Anomalies & Risk Signals
+                      </div>
+                      <div className="grid sm:grid-cols-2 gap-2">
+                        {turn.response.analytics.anomalies.map((an) => (
+                          <div
+                            key={an.id}
+                            className={`px-3 py-2.5 rounded border text-xs space-y-1 ${
+                              an.severity === 'high'
+                                ? 'bg-red-50/60 border-red-200'
+                                : 'bg-amber-50/50 border-amber-200'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-[#141416]">{an.title}</span>
+                              <span className="text-[10px] font-mono uppercase text-zinc-500">{an.severity}</span>
+                            </div>
+                            <p className="text-zinc-600 leading-snug">{an.evidence}</p>
+                            <p className="text-[11px] text-zinc-500">{an.recommendedAction}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Deterministic Inventory Reorder Plan */}
+                  {turn.response.analytics && turn.response.analytics.reorderPlan.length > 0 && (
+                    <div className="pt-3 border-t border-[#F0EEE9]">
+                      <h3 className="text-[11px] font-semibold uppercase tracking-[0.05em] text-zinc-500 mb-2">
+                        Computed Inventory Reorder Plan (2× Buffer Estimate)
+                      </h3>
+                      <div className="overflow-x-auto border border-[#ECEAE4] rounded">
+                        <table className="w-full text-[11.5px]">
+                          <thead className="bg-[#FAF9F7] text-zinc-500 border-b border-[#ECEAE4]">
+                            <tr>
+                              <th className="text-left px-3 py-1.5">Item</th>
+                              <th className="text-right px-3 py-1.5">On Hand</th>
+                              <th className="text-right px-3 py-1.5">Reorder At</th>
+                              <th className="text-right px-3 py-1.5">Suggested Qty</th>
+                              <th className="text-right px-3 py-1.5">Est. Cost</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#F0EEE9]">
+                            {turn.response.analytics.reorderPlan.map((row) => (
+                              <tr key={row.sku}>
+                                <td className="px-3 py-1.5 text-[#141416] font-medium">{row.name} <span className="text-zinc-400 font-mono">({row.sku})</span></td>
+                                <td className="px-3 py-1.5 text-right font-mono tabular-nums">{row.onHand}</td>
+                                <td className="px-3 py-1.5 text-right font-mono tabular-nums">{row.reorderLevel}</td>
+                                <td className="px-3 py-1.5 text-right font-mono tabular-nums font-semibold text-amber-700">{row.recommendedOrderQty}</td>
+                                <td className="px-3 py-1.5 text-right font-mono tabular-nums">{row.estimatedRestockCost.toLocaleString()}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Deterministic Estimates */}
+                  {turn.response.analytics && turn.response.analytics.estimates.length > 0 && (
+                    <div className="pt-3 border-t border-[#F0EEE9]">
+                      <h3 className="text-[11px] font-semibold uppercase tracking-[0.05em] text-zinc-500 mb-2">
+                        Estimates (Not Guaranteed Actuals)
+                      </h3>
+                      <div className="grid sm:grid-cols-2 gap-2">
+                        {turn.response.analytics.estimates.map((est) => (
+                          <div key={est.metric} className="px-3 py-2 bg-[#FAF9F7] border border-[#ECEAE4] rounded text-xs space-y-0.5">
+                            <div className="flex justify-between gap-2">
+                              <span className="font-medium text-[#141416]">{est.metric}</span>
+                              <span className="font-mono tabular-nums font-semibold text-[#141416]">{est.estimatedValue}</span>
+                            </div>
+                            <p className="text-[11px] text-zinc-500">{est.basis} — {est.caveat}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Deterministic Tool Execution Trace */}
                   {turn.response.toolTrace && turn.response.toolTrace.length > 0 && (
@@ -661,7 +846,7 @@ export function AiAssistantView({ onNavigate }: { onNavigate?: (mod: ModuleKey) 
               <h2 className="text-[13px] font-semibold text-[#141416]">Authorization & Safety</h2>
               <div className="text-xs text-zinc-600 space-y-2 leading-relaxed">
                 <p>Caller role: <span className="font-semibold text-[#141416] capitalize">{member?.role}</span></p>
-                <p>Execution mode: <span className="font-mono text-[#141416]">{mode === 'fast' ? 'Fast (gemini-3.5-flash-lite)' : 'Deep (gemini-helium)'}</span></p>
+                <p>Provider: <span className="font-mono text-[#141416]">{provider} ({mode})</span></p>
                 <p className="text-zinc-500">Every query executes deterministic checks over authorized modules first. Restricted records (including admin-only payroll) are never included for unauthorized roles.</p>
               </div>
             </div>

@@ -26,7 +26,7 @@ import { PricingSection } from './PricingSection';
 import { Modal, ThemeToggle } from './ui';
 
 type PreviewTab = 'dashboard' | 'finance' | 'ai';
-type InfoModalKey = 'docs' | 'contact' | 'privacy' | 'terms' | null;
+type InfoModalKey = 'docs' | 'contact' | 'privacy' | 'terms' | 'acceptable_use' | null;
 
 const INFO_CONTENT: Record<Exclude<InfoModalKey, null>, { title: string; subtitle: string; sections: { heading: string; body: string }[] }> = {
   docs: {
@@ -62,16 +62,20 @@ const INFO_CONTENT: Record<Exclude<InfoModalKey, null>, { title: string; subtitl
     ],
   },
   privacy: {
-    title: 'Privacy Summary',
-    subtitle: 'How organization and user records are handled',
+    title: 'Privacy Policy (Review-Ready Draft)',
+    subtitle: 'Not certified legal advice — review with counsel before commercial launch',
     sections: [
       {
         heading: 'Tenant Isolation',
-        body: 'All operational records, financial entries, documents, and audit logs are scoped strictly to your organization identifier with authenticated database security rules.',
+        body: 'Operational records, financial entries, documents, and audit logs are scoped strictly to your organization identifier with authenticated database security rules.',
       },
       {
         heading: 'Sensitive HR Records',
         body: 'Confidential employee PII and payroll records are separated into Administrator-only collections.',
+      },
+      {
+        heading: 'Data Export & Deletion Rights',
+        body: 'Workspace members may export records as CSV/JSON at any time and submit formal data export or account deletion requests under Billing → Support & Data Rights.',
       },
       {
         heading: 'Appearance Preferences',
@@ -80,8 +84,8 @@ const INFO_CONTENT: Record<Exclude<InfoModalKey, null>, { title: string; subtitl
     ],
   },
   terms: {
-    title: 'Terms of Use Overview',
-    subtitle: 'Operational responsibilities for workspace members',
+    title: 'Terms of Service (Review-Ready Draft)',
+    subtitle: 'Not certified legal advice — review with counsel before commercial launch',
     sections: [
       {
         heading: 'Authorized Access',
@@ -94,6 +98,28 @@ const INFO_CONTENT: Record<Exclude<InfoModalKey, null>, { title: string; subtitl
       {
         heading: 'AI Proposal Review',
         body: 'AI Copilot analyses summarize authorized records and propose operational actions that require explicit human approval before execution.',
+      },
+      {
+        heading: 'Subscriptions & Billing',
+        body: 'Paid plans renew according to selected billing interval and payment method. Cancellation stops future renewals while keeping existing business records accessible and exportable.',
+      },
+    ],
+  },
+  acceptable_use: {
+    title: 'Acceptable Use Policy (Review-Ready Draft)',
+    subtitle: 'Not certified legal advice — review with counsel before commercial launch',
+    sections: [
+      {
+        heading: 'Permitted Business Operations',
+        body: 'Meridian BMS is intended for lawful accounting, inventory, CRM, HR, procurement, project management, and business intelligence workflows.',
+      },
+      {
+        heading: 'Prohibited Conduct',
+        body: 'Users must not upload unlawful content, attempt cross-tenant access, probe rate limits, share credentials, or submit abusive automated traffic against API or AI endpoints.',
+      },
+      {
+        heading: 'Enforcement',
+        body: 'Platform administrators reserve the right to suspend workspaces exhibiting malicious activity, payment fraud, or security abuse while preserving audit evidence.',
       },
     ],
   },
@@ -755,10 +781,13 @@ export function LandingPage() {
                 Contact
               </button>
               <button type="button" onClick={() => setInfoModal('privacy')} className="hover:text-ink transition-colors cursor-pointer">
-                Privacy
+                Privacy (Draft)
               </button>
               <button type="button" onClick={() => setInfoModal('terms')} className="hover:text-ink transition-colors cursor-pointer">
-                Terms
+                Terms (Draft)
+              </button>
+              <button type="button" onClick={() => setInfoModal('acceptable_use')} className="hover:text-ink transition-colors cursor-pointer">
+                Acceptable Use (Draft)
               </button>
             </div>
           </div>

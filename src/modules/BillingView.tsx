@@ -40,7 +40,25 @@ import {
 } from '../components/ui';
 import { triggerFileDownload } from '../lib/db';
 
-type BillingTab = 'overview' | 'plans' | 'features' | 'ai_usage' | 'history' | 'settings';
+type BillingTab = 'overview' | 'plans' | 'features' | 'ai_usage' | 'history' | 'settings' | 'support';
+
+interface SupportRequestRow {
+  id: string;
+  type: 'support' | 'addon_inquiry' | 'data_export' | 'account_deletion' | 'enterprise_quote';
+  subject: string;
+  details: string;
+  status: 'open' | 'in_review' | 'resolved';
+  createdAt: string;
+}
+
+interface OrgAiConfig {
+  orgId: string;
+  customInstructions: string;
+  preferredProvider: 'gemini' | 'openai' | 'anthropic';
+  defaultMode: 'fast' | 'deep';
+  updatedByEmail: string;
+  updatedAt: string;
+}
 
 interface CheckoutQuote {
   planId: PlanId;
@@ -81,6 +99,7 @@ export function BillingView() {
     aiBalance,
     featureAccess,
     aiCreditPacks,
+    addons,
     providerStatus,
     billingProfile,
     invoices,
@@ -153,6 +172,52 @@ export function BillingView() {
     thresholdSummary: '',
     schedule: 'realtime' as 'realtime' | 'daily' | 'weekly',
   });
+
+  // Enterprise AI Governance Config State
+  const [aiConfig, setAiConfig] = useState<OrgAiConfig>({
+    orgId,
+    customInstructions: '',
+    preferredProvider: 'gemini',
+    defaultMode: 'fast',
+    updatedByEmail: '',
+    updatedAt: '',
+  });
+  const [aiConfigCanEdit, setAiConfigCanEdit] = useState(false);
+
+  // Support & Data Rights State
+  const [supportRequests, setSupportRequests] = useState<SupportRequestRow[]>([]);
+  const [supportForm, setSupportForm] = useState({
+    type: 'support' as SupportRequestRow['type'],
+    subject: '',
+    details: '',
+  });
+
+  useEffect(() => {
+    let active = true;
+    const loadExtras = async () => {
+      try {
+        const [supResp, aiResp] = await Promise.all([
+          authedFetch(`/api/billing/support-requests/${encodeURIComponent(orgId)}`),
+          authedFetch(`/api/ai/org-config/${encodeURIComponent(orgId)}`),
+        ]);
+        if (active && supResp.ok) {
+          const sj = (await supResp.json()) as { requests?: SupportRequestRow[] };
+          setSupportRequests(Array.isArray(sj.requests) ? sj.requests : []);
+        }
+        if (active && aiResp.ok) {
+          const aj = (await aiResp.json()) as { config?: OrgAiConfig; canEdit?: boolean };
+          if (aj.config) setAiConfig(aj.config);
+          setAiConfigCanEdit(Boolean(aj.canEdit));
+        }
+      } catch {
+        // Non-blocking supplementary fetch
+      }
+    };
+    void loadExtras();
+    return () => {
+      active = false;
+    };
+  }, [authedFetch, orgId]);
 
   const aiUsageByEmployee = useMemo(() => {
     const map = new Map<string, number>();
@@ -395,6 +460,55 @@ export function BillingView() {
     }
   };
 
+  const saveOrgAiConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const resp = await authedFetch(`/api/ai/org-config/${encodeURIComponent(orgId)}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          customInstructions: aiConfig.customInstructions,
+          preferredProvider: aiConfig.preferredProvider,
+          defaultMode: aiConfig.defaultMode,
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json.error || 'Could not save AI governance settings.');
+      if (json.config) setAiConfig(json.config);
+      notify('Organization AI instructions saved.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Save failed.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitSupportRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const resp = await authedFetch('/api/billing/support-requests', {
+        method: 'POST',
+        body: JSON.stringify({
+          orgId,
+          orgName: organization?.name || 'Organization',
+          ...supportForm,
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json.error || 'Could not submit request.');
+      if (json.request) {
+        setSupportRequests((prev) => [json.request as SupportRequestRow, ...prev]);
+      }
+      setSupportForm({ type: 'support', subject: '', details: '' });
+      notify('Request submitted to the Meridian BMS platform team.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Submission failed.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const downloadInvoiceReceipt = (inv: typeof invoices[number]) => {
     const content = [
       `MERIDIAN BMS — SUBSCRIPTION INVOICE`,
@@ -502,7 +616,8 @@ export function BillingView() {
             { id: 'features', label: 'Feature Access' },
             { id: 'ai_usage', label: 'AI Usage & Credits' },
             { id: 'history', label: 'Payment History', count: invoices.length },
-            { id: 'settings', label: 'Alerts & Billing Settings' },
+            { id: 'settings', label: 'Alerts & Settings' },
+            { id: 'support', label: 'Support & Data Rights', count: supportRequests.length },
           ]}
         />
       </div>
@@ -626,11 +741,48 @@ export function BillingView() {
 
       {/* B. Plans & Upgrade */}
       {tab === 'plans' && (
-        <PricingSection
-          mode="portal"
-          currentPlanId={subscription?.status === 'active' ? subscription.planId : undefined}
-          onSelectPlan={(plan, interval, currency) => void openPlanCheckout(plan, interval, currency)}
-        />
+        <div className="space-y-8">
+          <PricingSection
+            mode="portal"
+            currentPlanId={subscription?.status === 'active' ? subscription.planId : undefined}
+            onSelectPlan={(plan, interval, currency) => void openPlanCheckout(plan, interval, currency)}
+          />
+          {addons && addons.length > 0 && (
+            <div className="bg-surface border border-line rounded-xl p-6 space-y-4">
+              <div>
+                <h2 className="font-display text-[16px] font-semibold text-ink">Optional Enterprise Add-ons</h2>
+                <p className="text-xs text-ink-secondary">Extend capacity or request tailored onboarding services alongside your active plan.</p>
+              </div>
+              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {addons.map((addon) => (
+                  <div key={addon.id} className="p-4 rounded-lg bg-app border border-line flex flex-col justify-between gap-3">
+                    <div>
+                      <h3 className="font-display text-[14.5px] font-semibold text-ink">{addon.name}</h3>
+                      <p className="text-xs text-ink-secondary mt-1">{addon.description}</p>
+                      <p className="font-mono text-xs font-semibold text-ink mt-2">
+                        {formatMoney(addon.monthlyPrices[activeCurrency] ?? addon.monthlyPrices.USD, activeCurrency)} / {addon.unitLabel || 'mo'}
+                      </p>
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setSupportForm({
+                          type: 'addon_inquiry',
+                          subject: `Add-on request: ${addon.name}`,
+                          details: `We would like to enable the "${addon.name}" add-on for ${organization?.name || 'our organization'}.`,
+                        });
+                        setTab('support');
+                      }}
+                    >
+                      Request add-on
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
       )}
 
       {/* C. Feature Access Matrix */}
@@ -952,6 +1104,160 @@ export function BillingView() {
                 </div>
               )}
             </div>
+
+            <div className="bg-surface border border-line rounded-xl p-6 space-y-4">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-accent" />
+                <h2 className="font-display text-[16px] font-semibold text-ink">Custom AI Instructions (Enterprise)</h2>
+              </div>
+              {!aiConfigCanEdit ? (
+                <UpgradeGate featureKey="org_ai_instructions" compact onUpgrade={() => setTab('plans')} />
+              ) : (
+                <form onSubmit={saveOrgAiConfig} className="space-y-3">
+                  <Field label="Organization AI policy & tone guidelines" htmlFor="org-ai-instr">
+                    <textarea
+                      id="org-ai-instr"
+                      rows={4}
+                      maxLength={1200}
+                      disabled={!admin}
+                      placeholder="e.g., Always highlight UGX cash flow coverage first and reference our fiscal year starting July."
+                      value={aiConfig.customInstructions}
+                      onChange={(e) => setAiConfig({ ...aiConfig, customInstructions: e.target.value })}
+                      className={inputClass}
+                    />
+                  </Field>
+                  <div className="grid grid-cols-2 gap-3">
+                    <Field label="Preferred provider" htmlFor="org-ai-prov">
+                      <select
+                        id="org-ai-prov"
+                        disabled={!admin}
+                        value={aiConfig.preferredProvider}
+                        onChange={(e) =>
+                          setAiConfig({ ...aiConfig, preferredProvider: e.target.value as OrgAiConfig['preferredProvider'] })
+                        }
+                        className={inputClass}
+                      >
+                        <option value="gemini">Gemini</option>
+                        <option value="openai">OpenAI (requires key)</option>
+                        <option value="anthropic">Anthropic (requires key)</option>
+                      </select>
+                    </Field>
+                    <Field label="Default mode" htmlFor="org-ai-mode">
+                      <select
+                        id="org-ai-mode"
+                        disabled={!admin}
+                        value={aiConfig.defaultMode}
+                        onChange={(e) =>
+                          setAiConfig({ ...aiConfig, defaultMode: e.target.value as 'fast' | 'deep' })
+                        }
+                        className={inputClass}
+                      >
+                        <option value="fast">Fast Analyst</option>
+                        <option value="deep">Deep Reasoning</option>
+                      </select>
+                    </Field>
+                  </div>
+                  {admin && (
+                    <Button type="submit" size="sm" disabled={busy}>
+                      Save AI instructions
+                    </Button>
+                  )}
+                </form>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* G. Support & Data Rights */}
+      {tab === 'support' && (
+        <div className="grid lg:grid-cols-12 gap-6 items-start">
+          <form onSubmit={submitSupportRequest} className="lg:col-span-5 bg-surface border border-line rounded-xl p-6 space-y-4">
+            <div>
+              <h2 className="font-display text-[16px] font-semibold text-ink">Submit Request</h2>
+              <p className="text-xs text-ink-secondary mt-0.5">
+                Contact support, request add-ons or enterprise quotes, or submit formal data export and account deletion requests.
+              </p>
+            </div>
+            <Field label="Request type" htmlFor="sr-type">
+              <select
+                id="sr-type"
+                value={supportForm.type}
+                onChange={(e) => setSupportForm({ ...supportForm, type: e.target.value as SupportRequestRow['type'] })}
+                className={inputClass}
+              >
+                <option value="support">Technical Support</option>
+                <option value="addon_inquiry">Add-on Inquiry</option>
+                <option value="enterprise_quote">Enterprise Custom Quote</option>
+                <option value="data_export">Formal Data Export Request</option>
+                <option value="account_deletion">Account / Organization Deletion Request</option>
+              </select>
+            </Field>
+            <Field label="Subject" htmlFor="sr-subj" required>
+              <input
+                id="sr-subj"
+                required
+                minLength={3}
+                maxLength={160}
+                value={supportForm.subject}
+                onChange={(e) => setSupportForm({ ...supportForm, subject: e.target.value })}
+                placeholder="Brief summary of your request"
+                className={inputClass}
+              />
+            </Field>
+            <Field label="Details" htmlFor="sr-det" required>
+              <textarea
+                id="sr-det"
+                required
+                rows={4}
+                minLength={5}
+                maxLength={2000}
+                value={supportForm.details}
+                onChange={(e) => setSupportForm({ ...supportForm, details: e.target.value })}
+                placeholder="Include relevant details, timeline, or preferred contact method."
+                className={inputClass}
+              />
+            </Field>
+            <Button type="submit" disabled={busy}>
+              Submit request
+            </Button>
+          </form>
+
+          <div className="lg:col-span-7">
+            {supportRequests.length === 0 ? (
+              <EmptyState
+                title="No requests submitted yet"
+                description="Track your organization's support tickets, enterprise quote inquiries, and data privacy requests here."
+              />
+            ) : (
+              <TableShell>
+                <table className="w-full text-xs">
+                  <thead className="bg-secondary/60 border-b border-line text-ink-secondary">
+                    <tr>
+                      <th className="text-left px-4 py-2.5">Type</th>
+                      <th className="text-left px-4 py-2.5">Subject</th>
+                      <th className="text-left px-4 py-2.5">Date</th>
+                      <th className="text-right px-4 py-2.5">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {supportRequests.map((r) => (
+                      <tr key={r.id}>
+                        <td className="px-4 py-2.5 capitalize text-ink-secondary">{r.type.replace(/_/g, ' ')}</td>
+                        <td className="px-4 py-2.5">
+                          <p className="font-medium text-ink">{r.subject}</p>
+                          <p className="text-ink-muted line-clamp-1">{r.details}</p>
+                        </td>
+                        <td className="px-4 py-2.5 font-mono text-ink-muted">{r.createdAt.slice(0, 10)}</td>
+                        <td className="px-4 py-2.5 text-right">
+                          <StatusText status={r.status === 'resolved' ? 'approved' : r.status === 'in_review' ? 'pending' : 'draft'} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </TableShell>
+            )}
           </div>
         </div>
       )}

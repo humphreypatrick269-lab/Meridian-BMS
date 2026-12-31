@@ -30,12 +30,20 @@ import {
 } from './providers.ts';
 import {
   appendSubscriptionAudit,
+  defaultBillingRepo,
   loadSaasState,
   newId,
   nextInvoiceNumber,
   saveSaasState,
+  withBillingTransaction,
   type SaasDatabaseState,
 } from './store.ts';
+import { getConfiguredProviders } from '../ai/provider.ts';
+import {
+  isValidEntityId,
+  sanitizePublicError,
+  SlidingWindowRateLimiter,
+} from '../security.ts';
 
 export const PLATFORM_ADMIN_EMAIL = 'humphreypatrick269@gmail.com';
 
@@ -55,18 +63,10 @@ type VerifyTokenFn = (
   authHeader: string | undefined,
 ) => Promise<{ user: VerifiedServerUser | null; reason?: string }>;
 
-// Simple per-IP sliding window rate limiter for payment/webhook endpoints
-const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+// Per-IP sliding window rate limiter for payment/webhook endpoints
+const billingRateLimiter = new SlidingWindowRateLimiter();
 function checkRateLimit(key: string, maxRequests = 60, windowMs = 60000): boolean {
-  const now = Date.now();
-  const bucket = rateBuckets.get(key);
-  if (!bucket || bucket.resetAt <= now) {
-    rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
-    return true;
-  }
-  if (bucket.count >= maxRequests) return false;
-  bucket.count += 1;
-  return true;
+  return billingRateLimiter.allow(key, maxRequests, windowMs);
 }
 
 export function isPlatformAdminUser(user: VerifiedServerUser | null): boolean {
@@ -604,6 +604,10 @@ export function createBillingRouter(
   ): Promise<{ user: VerifiedServerUser; idToken: string; isPlatformAdmin: boolean } | null> {
     const authRes = await requireAuth(req, res);
     if (!authRes) return null;
+    if (!isValidEntityId(orgId)) {
+      res.status(400).json({ error: 'Invalid organization identifier format.' });
+      return null;
+    }
     const { user, idToken } = authRes;
     const platformAdmin = isPlatformAdminUser(user);
     if (platformAdmin) {
@@ -945,7 +949,7 @@ export function createBillingRouter(
         },
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unable to reach Flutterwave checkout.';
+      const message = sanitizePublicError(err, 'Unable to reach Flutterwave checkout.');
       console.error('Checkout initiation failed:', message);
       res.status(502).json({ error: message });
       return;
@@ -1032,7 +1036,7 @@ export function createBillingRouter(
           providerTxId: parsed.data.providerTxId,
         });
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Unable to verify transaction with Flutterwave.';
+        const message = sanitizePublicError(err, 'Unable to verify transaction with Flutterwave.');
         console.error('Payment verification upstream error:', message);
         res.status(502).json({ error: message });
         return;
@@ -1216,7 +1220,7 @@ export function createBillingRouter(
         providerTxId: body.data?.id !== undefined ? String(body.data.id) : undefined,
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unable to reach Flutterwave verification API.';
+      const message = sanitizePublicError(err, 'Unable to reach Flutterwave verification API.');
       state.webhookEvents.unshift({
         id: newId('wh'),
         eventId,
@@ -1464,6 +1468,10 @@ export function createBillingRouter(
       coupons: state.coupons,
       refunds: state.refunds,
       auditLogs: state.auditLogs.slice(0, 150),
+      storageStatus: defaultBillingRepo.getStatus(),
+      backupsMeta: state.backupsMeta,
+      supportRequests: state.supportRequests.slice(0, 100),
+      aiProviders: getConfiguredProviders(),
     });
   }));
 
@@ -1682,7 +1690,7 @@ export function createBillingRouter(
         ? await refundFlutterwaveTransaction({ providerTxId: payment.providerTxId, amount: payment.amount })
         : { ok: true, status: 'simulated_sandbox', message: 'Recorded locally.' };
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unable to reach Flutterwave refund API.';
+      const message = sanitizePublicError(err, 'Unable to reach Flutterwave refund API.');
       res.status(502).json({ error: message });
       return;
     }
@@ -1716,6 +1724,277 @@ export function createBillingRouter(
     });
     saveSaasState(state);
     res.status(201).json({ refund, message: providerRefund.message });
+  }));
+
+  // ---------- Organization Support & Data Rights Requests ----------
+  router.get('/billing/support-requests/:orgId', asyncHandler(async (req, res) => {
+    const orgId = String(req.params.orgId || '').trim();
+    const authCtx = await requireOrgAccess(req, res, orgId, false);
+    if (!authCtx) return;
+    const state = loadSaasState();
+    res.json({
+      requests: state.supportRequests.filter((r) => r.orgId === orgId).slice(0, 50),
+    });
+  }));
+
+  router.post('/billing/support-requests', asyncHandler(async (req, res) => {
+    if (!checkRateLimit(`support_${req.ip}`, 20, 60000)) {
+      res.status(429).json({ error: 'Too many requests. Please try again shortly.' });
+      return;
+    }
+    if (!(await requireAuth(req, res))) return;
+    const schema = z.object({
+      orgId: z.string().min(1).max(128),
+      orgName: z.string().min(1).max(140),
+      type: z.enum(['support', 'addon_inquiry', 'data_export', 'account_deletion', 'enterprise_quote']),
+      subject: z.string().trim().min(3).max(160),
+      details: z.string().trim().min(5).max(2000),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Please provide a valid subject and details for your request.' });
+      return;
+    }
+    const authCtx = await requireOrgAccess(req, res, parsed.data.orgId, false);
+    if (!authCtx) return;
+
+    const nowIso = new Date().toISOString();
+    const record = await withBillingTransaction((state) => {
+      const item = {
+        id: newId('req'),
+        orgId: parsed.data.orgId,
+        orgName: parsed.data.orgName,
+        userEmail: authCtx.user.email || '',
+        userUid: authCtx.user.localId,
+        type: parsed.data.type,
+        subject: parsed.data.subject,
+        details: parsed.data.details,
+        status: 'open' as const,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      state.supportRequests.unshift(item);
+      if (state.supportRequests.length > 500) {
+        state.supportRequests = state.supportRequests.slice(0, 500);
+      }
+      appendSubscriptionAudit(state, {
+        orgId: parsed.data.orgId,
+        actorUid: authCtx.user.localId,
+        actorEmail: authCtx.user.email || '',
+        action: `request_${parsed.data.type}`,
+        summary: `Submitted ${parsed.data.type} request: ${parsed.data.subject}`,
+      });
+      return item;
+    });
+
+    res.status(201).json({ request: record });
+  }));
+
+  // ---------- Enterprise Organization AI Governance Config ----------
+  router.get('/ai/org-config/:orgId', asyncHandler(async (req, res) => {
+    const orgId = String(req.params.orgId || '').trim();
+    const authCtx = await requireOrgAccess(req, res, orgId, false);
+    if (!authCtx) return;
+    const state = loadSaasState();
+    const config = state.orgAiConfigs[orgId] || {
+      orgId,
+      customInstructions: '',
+      preferredProvider: 'gemini' as const,
+      defaultMode: 'fast' as const,
+      updatedByEmail: '',
+      updatedAt: '',
+    };
+    const sub = state.subscriptions[orgId] || null;
+    const plan = sub ? state.plans.find((p) => p.id === sub.planId) || null : null;
+    const access = evaluateFeatureAccess({
+      subscription: sub,
+      plan,
+      feature: 'org_ai_instructions',
+    });
+    res.json({ config, canEdit: access.allowed || authCtx.isPlatformAdmin, access });
+  }));
+
+  router.put('/ai/org-config/:orgId', asyncHandler(async (req, res) => {
+    const orgId = String(req.params.orgId || '').trim();
+    const authCtx = await requireOrgAccess(req, res, orgId, true);
+    if (!authCtx) return;
+    const schema = z.object({
+      customInstructions: z.string().max(1200),
+      preferredProvider: z.enum(['gemini', 'openai', 'anthropic']).default('gemini'),
+      defaultMode: z.enum(['fast', 'deep']).default('fast'),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid AI governance configuration.' });
+      return;
+    }
+
+    const updated = await withBillingTransaction((state) => {
+      const sub = state.subscriptions[orgId] || null;
+      const plan = sub ? state.plans.find((p) => p.id === sub.planId) || null : null;
+      const access = evaluateFeatureAccess({
+        subscription: sub,
+        plan,
+        feature: 'org_ai_instructions',
+      });
+      if (!access.allowed && !authCtx.isPlatformAdmin) {
+        return { forbidden: true as const, access };
+      }
+      const next = {
+        orgId,
+        customInstructions: parsed.data.customInstructions.trim(),
+        preferredProvider: parsed.data.preferredProvider,
+        defaultMode: parsed.data.defaultMode,
+        updatedByEmail: authCtx.user.email || '',
+        updatedAt: new Date().toISOString(),
+      };
+      state.orgAiConfigs[orgId] = next;
+      appendSubscriptionAudit(state, {
+        orgId,
+        actorUid: authCtx.user.localId,
+        actorEmail: authCtx.user.email || '',
+        action: 'org_ai_config_updated',
+        summary: `Updated organization AI instructions (${next.customInstructions.length} chars, preferred=${next.preferredProvider}).`,
+      });
+      return { forbidden: false as const, config: next };
+    });
+
+    if (updated.forbidden) {
+      res.status(403).json({
+        error: updated.access.reason,
+        requiredPlan: updated.access.requiredPlan,
+        feature: 'org_ai_instructions',
+      });
+      return;
+    }
+
+    res.json({ config: updated.config });
+  }));
+
+  // ---------- Super Admin System Health, Backups & Support Queue ----------
+  router.get('/admin/saas/health', asyncHandler(async (req, res) => {
+    const user = await requirePlatformAdmin(req, res);
+    if (!user) return;
+    const state = loadSaasState();
+    const flw = getFlutterwaveRuntimeStatus();
+    const gpay = isGooglePayEligible(state.providerConfig);
+    res.json({
+      storage: defaultBillingRepo.getStatus(),
+      aiProviders: getConfiguredProviders(),
+      payments: {
+        flutterwaveEnabled: state.providerConfig.flutterwaveEnabled,
+        flutterwaveConfigured: flw.configured,
+        environment: flw.configured ? flw.environment : 'simulated_sandbox',
+        webhookConfigured: flw.webhookConfigured,
+        googlePayEnabled: gpay.enabled,
+        googlePayReason: gpay.reason,
+      },
+      metrics: {
+        subscriptionCount: Object.keys(state.subscriptions).length,
+        invoiceCount: state.invoices.length,
+        paymentCount: state.payments.length,
+        webhookCount: state.webhookEvents.length,
+        openSupportRequests: state.supportRequests.filter((r) => r.status !== 'resolved').length,
+        auditLogCount: state.auditLogs.length,
+      },
+      backupsMeta: state.backupsMeta,
+      checkedAt: new Date().toISOString(),
+    });
+  }));
+
+  router.get('/admin/saas/backups', asyncHandler(async (req, res) => {
+    const user = await requirePlatformAdmin(req, res);
+    if (!user) return;
+    const state = loadSaasState();
+    res.json({
+      storage: defaultBillingRepo.getStatus(),
+      backups: state.backupsMeta,
+    });
+  }));
+
+  router.post('/admin/saas/backups', asyncHandler(async (req, res) => {
+    const user = await requirePlatformAdmin(req, res);
+    if (!user) return;
+    const meta = await withBillingTransaction((state) => {
+      const created = defaultBillingRepo.createBackup(user.email || user.localId);
+      appendSubscriptionAudit(state, {
+        orgId: 'platform',
+        actorUid: user.localId,
+        actorEmail: user.email || '',
+        action: 'admin_backup_created',
+        summary: `Created SHA-256 checksummed billing backup ${created.filename}.`,
+      });
+      return created;
+    });
+    res.status(201).json({ backup: meta });
+  }));
+
+  router.post('/admin/saas/backups/restore', asyncHandler(async (req, res) => {
+    const user = await requirePlatformAdmin(req, res);
+    if (!user) return;
+    const schema = z.object({ filename: z.string().min(4).max(160) });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid backup filename.' });
+      return;
+    }
+    try {
+      const restored = defaultBillingRepo.restoreBackup(parsed.data.filename);
+      appendSubscriptionAudit(restored, {
+        orgId: 'platform',
+        actorUid: user.localId,
+        actorEmail: user.email || '',
+        action: 'admin_backup_restored',
+        summary: `Verified checksum and restored billing snapshot ${parsed.data.filename}.`,
+      });
+      saveSaasState(restored);
+      res.json({
+        ok: true,
+        schemaVersion: restored.version,
+        subscriptionCount: Object.keys(restored.subscriptions).length,
+      });
+    } catch (err) {
+      res.status(400).json({ error: sanitizePublicError(err, 'Backup restore failed.') });
+    }
+  }));
+
+  router.get('/admin/saas/support-requests', asyncHandler(async (req, res) => {
+    const user = await requirePlatformAdmin(req, res);
+    if (!user) return;
+    const state = loadSaasState();
+    res.json({ requests: state.supportRequests.slice(0, 150) });
+  }));
+
+  router.patch('/admin/saas/support-requests/:id', asyncHandler(async (req, res) => {
+    const user = await requirePlatformAdmin(req, res);
+    if (!user) return;
+    const schema = z.object({
+      status: z.enum(['open', 'in_review', 'resolved']),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid request status.' });
+      return;
+    }
+    const result = await withBillingTransaction((state) => {
+      const target = state.supportRequests.find((r) => r.id === req.params.id);
+      if (!target) return null;
+      target.status = parsed.data.status;
+      target.updatedAt = new Date().toISOString();
+      appendSubscriptionAudit(state, {
+        orgId: target.orgId,
+        actorUid: user.localId,
+        actorEmail: user.email || '',
+        action: 'admin_support_status_updated',
+        summary: `Marked ${target.type} request ${target.id} as ${parsed.data.status}.`,
+      });
+      return target;
+    });
+    if (!result) {
+      res.status(404).json({ error: 'Support request not found.' });
+      return;
+    }
+    res.json({ request: result });
   }));
 
   return router;

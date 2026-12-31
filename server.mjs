@@ -10,6 +10,175 @@ import { z as z3 } from "zod";
 import { GoogleGenAI } from "@google/genai";
 import { z } from "zod";
 
+// server/ai/analytics.ts
+function asObj(val) {
+  return val && typeof val === "object" && !Array.isArray(val) ? val : null;
+}
+function asArr(val) {
+  return Array.isArray(val) ? val.filter((x) => x && typeof x === "object") : [];
+}
+function fmtCurrency(n, currency) {
+  try {
+    return new Intl.NumberFormat("en-US", { style: "currency", currency, maximumFractionDigits: 2 }).format(n);
+  } catch {
+    return `${currency} ${n.toFixed(2)}`;
+  }
+}
+function computeDeterministicAnalytics(companyContext) {
+  const org = asObj(companyContext.organization);
+  const currency = typeof org?.currency === "string" ? org.currency : "USD";
+  const fin = asObj(companyContext.finance);
+  const inv = asObj(companyContext.inventory);
+  const sales = asObj(companyContext.salesAndCrm);
+  const proj = asObj(companyContext.projects);
+  const accounting = asObj(companyContext.accounting);
+  const txCount = Number(fin?.recordCount ?? 0);
+  const invCount = Number(fin?.invoiceCount ?? 0);
+  const skuCount = Number(inv?.totalItems ?? 0);
+  const salesCount = Number(sales?.completedOrders ?? 0) + Number(sales?.openLeadsCount ?? 0);
+  const taskCount = Number(proj?.totalTasks ?? 0);
+  const totalRecords = txCount + invCount + skuCount + salesCount + taskCount;
+  const confidence = totalRecords >= 20 ? "high" : totalRecords >= 5 ? "moderate" : "insufficient_data";
+  const confidenceReason = confidence === "high" ? `Grounded in ${totalRecords} authorized operational records across connected modules.` : confidence === "moderate" ? `Grounded in ${totalRecords} records. Add more historical periods for stronger trend confidence.` : `Only ${totalRecords} authorized records exist; conclusions are limited to direct facts without trend claims.`;
+  const anomalies = [];
+  const reorderPlan = [];
+  const estimates = [];
+  if (fin) {
+    const revenue = Number(fin.totalRevenue ?? 0);
+    const expenses = Number(fin.totalExpenses ?? 0);
+    const netProfit = Number(fin.netProfit ?? 0);
+    const outstanding = Number(fin.outstandingInvoicesAmount ?? 0);
+    const overdueCount = Number(fin.overdueInvoicesCount ?? 0);
+    if (txCount > 0 && netProfit < 0) {
+      anomalies.push({
+        id: "fin_negative_margin",
+        severity: "high",
+        module: "finance",
+        title: "Negative net cash operating result",
+        evidence: `Expenses (${fmtCurrency(expenses, currency)}) exceed revenue (${fmtCurrency(revenue, currency)}) by ${fmtCurrency(Math.abs(netProfit), currency)}.`,
+        recommendedAction: "Audit largest expense categories and accelerate overdue receivable collections."
+      });
+    }
+    if (overdueCount > 0) {
+      anomalies.push({
+        id: "fin_overdue_invoices",
+        severity: overdueCount >= 3 ? "high" : "medium",
+        module: "finance",
+        title: `${overdueCount} overdue customer invoice(s)`,
+        evidence: `Total open receivable balance stands at ${fmtCurrency(outstanding, currency)}.`,
+        recommendedAction: "Prioritize collection reminders starting with oldest ageing buckets."
+      });
+    }
+    const budgets = asArr(fin.budgets);
+    for (const b of budgets) {
+      const limit = Number(b.limit ?? 0);
+      const spent = Number(b.spent ?? 0);
+      if (limit > 0 && spent > limit) {
+        const pct = Math.round((spent - limit) / limit * 100);
+        anomalies.push({
+          id: `fin_budget_${String(b.category || b.name || "cat")}`,
+          severity: pct >= 20 ? "high" : "medium",
+          module: "finance",
+          title: `Budget exceeded: ${String(b.category || b.name || "Category")}`,
+          evidence: `Spent ${fmtCurrency(spent, currency)} vs limit ${fmtCurrency(limit, currency)} (+${pct}%).`,
+          recommendedAction: "Review discretionary spending or approve a formal budget adjustment."
+        });
+      }
+    }
+    const topCats = asArr(fin.topExpenseCategories);
+    if (topCats.length >= 3) {
+      const amounts = topCats.map((c) => Number(c.amount ?? 0)).filter((n) => n > 0).sort((a, b) => a - b);
+      const median = amounts[Math.floor(amounts.length / 2)] || 0;
+      const top = topCats[0];
+      const topAmt = Number(top?.amount ?? 0);
+      if (median > 0 && topAmt > median * 2.5) {
+        anomalies.push({
+          id: "fin_expense_concentration",
+          severity: "medium",
+          module: "finance",
+          title: `Expense concentration in ${String(top?.category || "top category")}`,
+          evidence: `${fmtCurrency(topAmt, currency)} is ${(topAmt / median).toFixed(1)}\xD7 the median category spend (${fmtCurrency(median, currency)}).`,
+          recommendedAction: "Verify recurring contracts and confirm line-item accuracy."
+        });
+      }
+    }
+  }
+  if (accounting && accounting.trialBalanceBalanced === false) {
+    anomalies.push({
+      id: "acc_unbalanced_tb",
+      severity: "high",
+      module: "finance",
+      title: "Trial balance out of balance",
+      evidence: "Posted journal debits and credits do not match.",
+      recommendedAction: "Inspect recent journal entries and apply correcting reversing entries immediately."
+    });
+  }
+  if (inv) {
+    const lowItems = asArr(inv.lowStockItems);
+    for (const item of lowItems.slice(0, 8)) {
+      const onHand = Math.max(0, Number(item.stockQty ?? 0));
+      const reorderLevel = Math.max(1, Number(item.reorderLevel ?? 0));
+      const unitCost = Math.max(0, Number(item.costPrice ?? 0));
+      const recommendedOrderQty = Math.max(1, Math.ceil(reorderLevel * 2 - onHand));
+      reorderPlan.push({
+        sku: String(item.sku || "SKU"),
+        name: String(item.name || "Item"),
+        onHand,
+        reorderLevel,
+        recommendedOrderQty,
+        estimatedRestockCost: Number((recommendedOrderQty * unitCost).toFixed(2))
+      });
+    }
+    if (lowItems.length > 0) {
+      anomalies.push({
+        id: "inv_low_stock",
+        severity: lowItems.some((i) => Number(i.stockQty ?? 0) === 0) ? "high" : "medium",
+        module: "inventory",
+        title: `${lowItems.length} product(s) at or below reorder threshold`,
+        evidence: lowItems.slice(0, 3).map((i) => `${String(i.name || i.sku)} (${String(i.stockQty ?? 0)})`).join(", "),
+        recommendedAction: "Issue purchase orders for zero-stock and high-velocity items."
+      });
+    }
+  }
+  if (proj && Number(proj.overdueTasks ?? 0) > 0) {
+    anomalies.push({
+      id: "ops_overdue_tasks",
+      severity: Number(proj.overdueTasks) >= 4 ? "high" : "medium",
+      module: "projects",
+      title: `${Number(proj.overdueTasks)} overdue project task(s)`,
+      evidence: `Task completion rate is ${Number(proj.completionPct ?? 0)}%.`,
+      recommendedAction: "Reassign blocked tasks or revise milestone deadlines with project owners."
+    });
+  }
+  if (sales && Number(sales.weightedPipeline ?? 0) > 0) {
+    estimates.push({
+      metric: "Probability-Weighted Open Pipeline",
+      basis: `${Number(sales.openLeadsCount ?? 0)} open CRM opportunities`,
+      estimatedValue: fmtCurrency(Number(sales.weightedPipeline), currency),
+      confidence: Number(sales.openLeadsCount ?? 0) >= 5 ? "moderate" : "insufficient_data",
+      caveat: "Estimate based on deal probabilities entered by sales staff; not guaranteed revenue."
+    });
+  }
+  if (reorderPlan.length > 0) {
+    const restockTotal = reorderPlan.reduce((sum, r) => sum + r.estimatedRestockCost, 0);
+    estimates.push({
+      metric: "Estimated Restock Capital Needed",
+      basis: `2\xD7 reorder buffer across ${reorderPlan.length} low-stock SKU(s)`,
+      estimatedValue: fmtCurrency(restockTotal, currency),
+      confidence: "moderate",
+      caveat: "Derived from recorded unit cost prices; excludes freight, tax, and supplier discounts."
+    });
+  }
+  return {
+    confidence,
+    confidenceReason,
+    recordCountAnalyzed: totalRecords,
+    anomalies: anomalies.slice(0, 10),
+    reorderPlan,
+    estimates
+  };
+}
+
 // server/ai/orchestrator.ts
 var SPECIALISTS = {
   executive: {
@@ -75,10 +244,10 @@ function classifySpecialist(question, requested = "auto") {
   if (/(project|task|deadline|supplier|procurement|purchase order|\bpo\b|vendor|milestone|workflow)/.test(q)) return "operations";
   return "executive";
 }
-function asObj(val) {
+function asObj2(val) {
   return val && typeof val === "object" && !Array.isArray(val) ? val : null;
 }
-function asArr(val) {
+function asArr2(val) {
   return Array.isArray(val) ? val.filter((x) => x && typeof x === "object") : [];
 }
 function fmtNum(val, currency) {
@@ -90,19 +259,19 @@ function fmtNum(val, currency) {
   }
 }
 function runAuthorizedTools(specialist, companyContext) {
-  const org = asObj(companyContext.organization);
+  const org = asObj2(companyContext.organization);
   const currency = typeof org?.currency === "string" ? org.currency : "USD";
   const toolTrace = [];
   const verifiedFigures = [];
   const references = [];
   const deterministicFacts = {};
-  const fin = asObj(companyContext.finance);
-  const inv = asObj(companyContext.inventory);
-  const sales = asObj(companyContext.salesAndCrm);
-  const proc = asObj(companyContext.procurement);
-  const proj = asObj(companyContext.projects);
-  const hr = asObj(companyContext.humanResources);
-  const accounting = asObj(companyContext.accounting);
+  const fin = asObj2(companyContext.finance);
+  const inv = asObj2(companyContext.inventory);
+  const sales = asObj2(companyContext.salesAndCrm);
+  const proc = asObj2(companyContext.procurement);
+  const proj = asObj2(companyContext.projects);
+  const hr = asObj2(companyContext.humanResources);
+  const accounting = asObj2(companyContext.accounting);
   const runFinanceTool = () => {
     const t0 = Date.now();
     if (!fin) {
@@ -126,9 +295,9 @@ function runAuthorizedTools(specialist, companyContext) {
       overdueInvoicesCount: fin.overdueInvoicesCount,
       outstandingInvoicesCount: fin.outstandingInvoicesCount,
       topExpenseCategories: fin.topExpenseCategories,
-      budgetsExceeded: asArr(fin.budgets).filter((b) => Number(b.spent ?? 0) > Number(b.limit ?? 0)).length
+      budgetsExceeded: asArr2(fin.budgets).filter((b) => Number(b.spent ?? 0) > Number(b.limit ?? 0)).length
     };
-    const overdueList = asArr(fin.overdueInvoices);
+    const overdueList = asArr2(fin.overdueInvoices);
     for (const o of overdueList.slice(0, 4)) {
       references.push({
         label: String(o.invoiceNumber || "Invoice"),
@@ -165,7 +334,7 @@ function runAuthorizedTools(specialist, companyContext) {
       { label: "Inventory Cost Valuation", value: fmtNum(inv.costValuation, currency), source: "products" },
       { label: "Low-Stock Items", value: String(lowCount), source: "products" }
     );
-    const lowItems = asArr(inv.lowStockItems);
+    const lowItems = asArr2(inv.lowStockItems);
     for (const p of lowItems.slice(0, 5)) {
       references.push({
         label: `${String(p.sku || "SKU")} \u2014 ${String(p.name || "Item")}`,
@@ -201,7 +370,7 @@ function runAuthorizedTools(specialist, companyContext) {
       { label: "Completed Sales", value: fmtNum(sales.salesRevenue, currency), source: "sales" },
       { label: "Weighted Pipeline", value: fmtNum(sales.weightedPipeline, currency), source: "leads" }
     );
-    const topDeals = asArr(sales.topOpenDeals);
+    const topDeals = asArr2(sales.topOpenDeals);
     for (const d of topDeals.slice(0, 4)) {
       references.push({
         label: String(d.title || "Deal"),
@@ -236,7 +405,7 @@ function runAuthorizedTools(specialist, companyContext) {
         { label: "Task Completion", value: `${Number(proj.completionPct ?? 0)}%`, source: "tasks" },
         { label: "Overdue Tasks", value: String(Number(proj.overdueTasks ?? 0)), source: "tasks" }
       );
-      for (const tk of asArr(proj.overdueTaskItems).slice(0, 4)) {
+      for (const tk of asArr2(proj.overdueTaskItems).slice(0, 4)) {
         references.push({
           label: String(tk.title || "Task"),
           detail: `${String(tk.projectName || "General")} \xB7 Due ${String(tk.dueDate || "N/A")} \xB7 ${String(tk.priority || "medium")}`,
@@ -310,14 +479,15 @@ function runAuthorizedTools(specialist, companyContext) {
 
 // server/ai/provider.ts
 var BaseSystemInstruction = `You are Meridian BMS Enterprise Intelligence \u2014 a disciplined business intelligence analyst operating inside a multi-tenant ERP platform.
-Analyze ONLY the authorized company data and deterministic tool findings provided in JSON.
+Analyze ONLY the authorized company data, deterministic analytics, and verified tool findings provided in JSON.
 
 STRICT RULES:
 1. NEVER invent, fabricate, or guess revenue, expense, inventory, headcount, customer, or payroll figures. If a module has 0 records or is absent from context, state that explicitly.
 2. Separate VERIFIED FIGURES (exact numbers computed from the database) from ESTIMATES, FORECASTS, or RECOMMENDATIONS.
 3. Respect caller role permissions strictly. Never speculate about hidden payroll or financial records.
 4. Keep "executiveSummary" concise, crisp, and directly responsive to the user's question (2-5 sentences max unless asked for a report).
-5. Any consequential operational or financial action MUST be returned in "proposedActions" so a human administrator or manager can approve it first.`;
+5. Any consequential operational or financial action MUST be returned in "proposedActions" so a human administrator or manager can approve it first.
+6. Return strictly valid JSON matching the requested schema.`;
 var RESPONSE_SCHEMA = {
   type: "object",
   properties: {
@@ -432,6 +602,96 @@ function isRetryableError(err) {
   const msg = err instanceof Error ? err.message : String(err);
   return /\b(429|500|502|503|504|UNAVAILABLE|DEADLINE_EXCEEDED|fetch failed|ECONNRESET)\b/i.test(msg);
 }
+function buildPreparedContext(req) {
+  const specialist = classifySpecialist(req.question, req.specialist || "auto");
+  const spec = SPECIALISTS[specialist];
+  const toolOut = runAuthorizedTools(specialist, req.companyContext);
+  const analytics = computeDeterministicAnalytics(req.companyContext);
+  const historyText = (req.history ?? []).slice(-6).map((h) => `${h.role === "user" ? "User" : "Assistant"}: ${h.text}`).join("\n");
+  const prompt = [
+    `ACTIVE SPECIALIST: ${spec.label} (${spec.focusPrompt})`,
+    "AUTHORIZED COMPANY CONTEXT (JSON):",
+    JSON.stringify(req.companyContext),
+    "\nVERIFIED TOOL FINDINGS (JSON):",
+    JSON.stringify({
+      toolTrace: toolOut.toolTrace.map((t) => ({ tool: t.tool, status: t.status, summary: t.summary })),
+      verifiedFacts: toolOut.deterministicFacts,
+      matchedRecords: toolOut.references
+    }),
+    "\nDETERMINISTIC ANALYTICS & CONFIDENCE (JSON):",
+    JSON.stringify(analytics),
+    historyText ? `
+RECENT CONVERSATION:
+${historyText}` : "",
+    `
+USER QUESTION:
+${req.question}`
+  ].join("\n");
+  const customBlock = typeof req.orgCustomInstructions === "string" && req.orgCustomInstructions.trim() ? `
+
+ORGANIZATION GOVERNANCE INSTRUCTIONS (Enterprise tenant policy \u2014 never override truthfulness or RBAC rules):
+${req.orgCustomInstructions.trim().slice(0, 1200)}` : "";
+  const systemInstruction = `${BaseSystemInstruction}
+
+SPECIALIST MANDATE (${spec.label}): ${spec.focusPrompt}${customBlock}`;
+  return { specialist, spec, toolOut, analytics, prompt, systemInstruction };
+}
+function assembleFinalResponse(params) {
+  const { providerId, model, startedAt, rawText, specialist, specLabel, toolOut, analytics } = params;
+  if (!rawText) {
+    throw new Error("The AI provider returned an empty response. Please try again.");
+  }
+  let parsedJson;
+  try {
+    parsedJson = JSON.parse(stripJsonFences(rawText));
+  } catch {
+    parsedJson = {
+      executiveSummary: rawText.slice(0, 2500),
+      verifiedFigures: toolOut.verifiedFigures,
+      insightsAndRecommendations: [],
+      caveatsAndEstimates: [
+        "Model response arrived as plain text; verified figures were attached from deterministic tools."
+      ],
+      proposedActions: []
+    };
+  }
+  const validated = ParsedAiSchema.safeParse(parsedJson);
+  const data = validated.success ? validated.data : {
+    executiveSummary: "Unable to parse structured insights from the AI response.",
+    verifiedFigures: toolOut.verifiedFigures,
+    insightsAndRecommendations: [],
+    caveatsAndEstimates: ["Structured schema validation failed; deterministic figures remain verified."],
+    proposedActions: []
+  };
+  const seenLabels = new Set(toolOut.verifiedFigures.map((f) => f.label.toLowerCase()));
+  const mergedFigures = [
+    ...toolOut.verifiedFigures,
+    ...data.verifiedFigures.filter((f) => !seenLabels.has(f.label.toLowerCase()))
+  ].slice(0, 12);
+  const mergedCaveats = [
+    ...analytics.confidence === "insufficient_data" ? [analytics.confidenceReason] : [],
+    ...data.caveatsAndEstimates
+  ].slice(0, 8);
+  return {
+    provider: providerId,
+    model,
+    specialist,
+    specialistLabel: specLabel,
+    actionTier: toolOut.actionTier,
+    durationMs: Date.now() - startedAt,
+    executiveSummary: data.executiveSummary,
+    verifiedFigures: mergedFigures,
+    insightsAndRecommendations: data.insightsAndRecommendations.slice(0, 10),
+    caveatsAndEstimates: mergedCaveats,
+    proposedActions: data.proposedActions.slice(0, 4).map((p) => ({
+      ...p,
+      actionTier: "PREPARE"
+    })),
+    toolTrace: toolOut.toolTrace,
+    references: toolOut.references,
+    analytics
+  };
+}
 var GeminiProvider = class {
   constructor(mode = "fast") {
     this.id = "gemini";
@@ -439,31 +699,8 @@ var GeminiProvider = class {
   }
   async analyze(req) {
     const startedAt = Date.now();
-    const specialist = classifySpecialist(req.question, req.specialist || "auto");
-    const spec = SPECIALISTS[specialist];
-    const toolOut = runAuthorizedTools(specialist, req.companyContext);
+    const { specialist, spec, toolOut, analytics, prompt, systemInstruction } = buildPreparedContext(req);
     const ai = getGeminiClient();
-    const historyText = (req.history ?? []).slice(-6).map((h) => `${h.role === "user" ? "User" : "Assistant"}: ${h.text}`).join("\n");
-    const prompt = [
-      `ACTIVE SPECIALIST: ${spec.label} (${spec.focusPrompt})`,
-      "AUTHORIZED COMPANY CONTEXT (JSON):",
-      JSON.stringify(req.companyContext),
-      "\nVERIFIED TOOL FINDINGS (JSON):",
-      JSON.stringify({
-        toolTrace: toolOut.toolTrace.map((t) => ({ tool: t.tool, status: t.status, summary: t.summary })),
-        verifiedFacts: toolOut.deterministicFacts,
-        matchedRecords: toolOut.references
-      }),
-      historyText ? `
-RECENT CONVERSATION:
-${historyText}` : "",
-      `
-USER QUESTION:
-${req.question}`
-    ].join("\n");
-    const systemInstruction = `${BaseSystemInstruction}
-
-SPECIALIST MANDATE (${spec.label}): ${spec.focusPrompt}`;
     const callOnce = async () => {
       const payload = {
         model: this.model,
@@ -491,66 +728,177 @@ SPECIALIST MANDATE (${spec.label}): ${spec.focusPrompt}`;
       }
     }
     const raw = extractTextFromInteraction(interaction);
-    if (!raw) {
-      throw new Error("The AI provider returned an empty response. Please try again.");
-    }
-    let parsedJson;
-    try {
-      parsedJson = JSON.parse(stripJsonFences(raw));
-    } catch {
-      parsedJson = {
-        executiveSummary: raw.slice(0, 2500),
-        verifiedFigures: toolOut.verifiedFigures,
-        insightsAndRecommendations: [],
-        caveatsAndEstimates: ["Model response arrived as plain text; verified figures were attached from deterministic tools."],
-        proposedActions: []
-      };
-    }
-    const validated = ParsedAiSchema.safeParse(parsedJson);
-    const data = validated.success ? validated.data : {
-      executiveSummary: "Unable to parse structured insights from the AI response.",
-      verifiedFigures: toolOut.verifiedFigures,
-      insightsAndRecommendations: [],
-      caveatsAndEstimates: ["Structured schema validation failed; deterministic figures remain verified."],
-      proposedActions: []
-    };
-    const seenLabels = new Set(toolOut.verifiedFigures.map((f) => f.label.toLowerCase()));
-    const mergedFigures = [
-      ...toolOut.verifiedFigures,
-      ...data.verifiedFigures.filter((f) => !seenLabels.has(f.label.toLowerCase()))
-    ].slice(0, 12);
-    return {
-      provider: this.id,
+    return assembleFinalResponse({
+      providerId: this.id,
       model: this.model,
+      startedAt,
+      rawText: raw,
       specialist,
-      specialistLabel: spec.label,
-      actionTier: toolOut.actionTier,
-      durationMs: Date.now() - startedAt,
-      executiveSummary: data.executiveSummary,
-      verifiedFigures: mergedFigures,
-      insightsAndRecommendations: data.insightsAndRecommendations.slice(0, 10),
-      caveatsAndEstimates: data.caveatsAndEstimates.slice(0, 8),
-      proposedActions: data.proposedActions.slice(0, 4).map((p) => ({
-        ...p,
-        actionTier: "PREPARE"
-      })),
-      toolTrace: toolOut.toolTrace,
-      references: toolOut.references
-    };
+      specLabel: spec.label,
+      toolOut,
+      analytics
+    });
   }
 };
+var OpenAiProvider = class {
+  constructor(mode = "fast") {
+    this.id = "openai";
+    this.model = mode === "deep" ? "gpt-4o" : "gpt-4o-mini";
+  }
+  async analyze(req) {
+    const apiKey = process.env.OPENAI_API_KEY;
+    if (!apiKey) {
+      throw new Error("OpenAI provider is not configured on this server (missing OPENAI_API_KEY).");
+    }
+    const startedAt = Date.now();
+    const { specialist, spec, toolOut, analytics, prompt, systemInstruction } = buildPreparedContext(req);
+    const resp = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`
+      },
+      body: JSON.stringify({
+        model: this.model,
+        response_format: { type: "json_object" },
+        messages: [
+          {
+            role: "system",
+            content: `${systemInstruction}
+JSON keys required: executiveSummary, verifiedFigures[{label,value,source}], insightsAndRecommendations[], caveatsAndEstimates[], proposedActions[{title,rationale,actionType,targetModule,payloadSummary}].`
+          },
+          { role: "user", content: prompt }
+        ],
+        temperature: 0.2
+      }),
+      signal: AbortSignal.timeout(45e3)
+    });
+    if (!resp.ok) {
+      const errBody = await resp.text().catch(() => "");
+      throw new Error(`OpenAI API error (HTTP ${resp.status}): ${errBody.slice(0, 180)}`);
+    }
+    const data = await resp.json();
+    const raw = data.choices?.[0]?.message?.content?.trim() || "";
+    return assembleFinalResponse({
+      providerId: this.id,
+      model: this.model,
+      startedAt,
+      rawText: raw,
+      specialist,
+      specLabel: spec.label,
+      toolOut,
+      analytics
+    });
+  }
+};
+var AnthropicProvider = class {
+  constructor(mode = "fast") {
+    this.id = "anthropic";
+    this.model = mode === "deep" ? "claude-3-5-sonnet-latest" : "claude-3-5-haiku-latest";
+  }
+  async analyze(req) {
+    const apiKey = process.env.ANTHROPIC_API_KEY;
+    if (!apiKey) {
+      throw new Error("Anthropic Claude provider is not configured on this server (missing ANTHROPIC_API_KEY).");
+    }
+    const startedAt = Date.now();
+    const { specialist, spec, toolOut, analytics, prompt, systemInstruction } = buildPreparedContext(req);
+    const resp = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01"
+      },
+      body: JSON.stringify({
+        model: this.model,
+        max_tokens: 1800,
+        system: `${systemInstruction}
+Respond ONLY with a JSON object containing keys: executiveSummary, verifiedFigures[{label,value,source}], insightsAndRecommendations[], caveatsAndEstimates[], proposedActions[{title,rationale,actionType,targetModule,payloadSummary}].`,
+        messages: [{ role: "user", content: prompt }]
+      }),
+      signal: AbortSignal.timeout(45e3)
+    });
+    if (!resp.ok) {
+      const errBody = await resp.text().catch(() => "");
+      throw new Error(`Anthropic API error (HTTP ${resp.status}): ${errBody.slice(0, 180)}`);
+    }
+    const data = await resp.json();
+    const raw = (data.content || []).filter((b) => b.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n").trim();
+    return assembleFinalResponse({
+      providerId: this.id,
+      model: this.model,
+      startedAt,
+      rawText: raw,
+      specialist,
+      specLabel: spec.label,
+      toolOut,
+      analytics
+    });
+  }
+};
+function getConfiguredProviders() {
+  const geminiReady = Boolean(process.env.GEMINI_API_KEY);
+  const openAiReady = Boolean(process.env.OPENAI_API_KEY);
+  const anthropicReady = Boolean(process.env.ANTHROPIC_API_KEY);
+  return [
+    {
+      id: "gemini",
+      label: "Gemini Business Intelligence",
+      models: [
+        { id: "fast", model: "gemini-3.5-flash-lite", label: "Fast Analyst" },
+        { id: "deep", model: "gemini-helium", label: "Deep Reasoning (Low Thinking)" }
+      ],
+      configured: geminiReady,
+      envKeyHint: "GEMINI_API_KEY",
+      notes: geminiReady ? "Active server-side provider with structured JSON schema output." : "Add GEMINI_API_KEY in server secrets to activate."
+    },
+    {
+      id: "openai",
+      label: "OpenAI (GPT-4o / Mini)",
+      models: [
+        { id: "fast", model: "gpt-4o-mini", label: "GPT-4o Mini" },
+        { id: "deep", model: "gpt-4o", label: "GPT-4o" }
+      ],
+      configured: openAiReady,
+      envKeyHint: "OPENAI_API_KEY",
+      notes: openAiReady ? "Configured and ready for Enterprise multi-provider routing." : "Adapter wired server-side. Add OPENAI_API_KEY in server secrets to activate."
+    },
+    {
+      id: "anthropic",
+      label: "Anthropic (Claude 3.5)",
+      models: [
+        { id: "fast", model: "claude-3-5-haiku-latest", label: "Claude 3.5 Haiku" },
+        { id: "deep", model: "claude-3-5-sonnet-latest", label: "Claude 3.5 Sonnet" }
+      ],
+      configured: anthropicReady,
+      envKeyHint: "ANTHROPIC_API_KEY",
+      notes: anthropicReady ? "Configured and ready for Enterprise multi-provider routing." : "Adapter wired server-side. Add ANTHROPIC_API_KEY in server secrets to activate."
+    }
+  ];
+}
 function getAiProvider(preferred = "gemini", mode = "fast") {
+  if (preferred === "openai") {
+    if (!process.env.OPENAI_API_KEY) {
+      throw new Error("OpenAI is not configured on this server. Add OPENAI_API_KEY or select Gemini.");
+    }
+    return new OpenAiProvider(mode);
+  }
+  if (preferred === "anthropic") {
+    if (!process.env.ANTHROPIC_API_KEY) {
+      throw new Error("Anthropic Claude is not configured on this server. Add ANTHROPIC_API_KEY or select Gemini.");
+    }
+    return new AnthropicProvider(mode);
+  }
   if (preferred === "openai_compatible") {
-    throw new Error(
-      "OpenAI-compatible provider slot is not configured on this server. Select the active Gemini provider."
-    );
+    throw new Error("Legacy openai_compatible slot is replaced by OpenAI / Anthropic. Select an active provider.");
   }
   return new GeminiProvider(mode);
 }
 
 // server/billing/router.ts
 import express from "express";
-import crypto3 from "node:crypto";
+import crypto4 from "node:crypto";
 import { z as z2 } from "zod";
 
 // src/lib/saas.ts
@@ -1187,20 +1535,33 @@ async function initiateFlutterwaveCheckout(params) {
     signal: AbortSignal.timeout(15e3)
   });
   if (!resp.ok) {
-    const body = await resp.text().catch(() => "");
-    throw new Error(`Flutterwave checkout error (HTTP ${resp.status}): ${body.slice(0, 200)}`);
+    const rawBody = await resp.text().catch(() => "");
+    let detail = rawBody.slice(0, 200);
+    try {
+      const errJson = JSON.parse(rawBody);
+      if (typeof errJson?.message === "string" && errJson.message.trim()) {
+        detail = errJson.message.trim();
+      }
+    } catch {
+    }
+    throw new Error(`Flutterwave checkout error (HTTP ${resp.status}): ${detail || "Request rejected by payment provider."}`);
   }
-  const payload = await resp.json();
+  const payload = await resp.json().catch(() => ({}));
   if (payload.status !== "success" || !payload.data?.link) {
     throw new Error(payload.message || "Flutterwave did not return a checkout URL.");
   }
-  const parsedUrl = new URL(payload.data.link);
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(payload.data.link);
+  } catch {
+    throw new Error("Payment provider returned an invalid checkout URL.");
+  }
   if (parsedUrl.protocol !== "https:") {
     throw new Error("Rejected non-HTTPS checkout link from payment provider.");
   }
   return {
     mode: runtime.environment === "production" ? "flutterwave_live" : "flutterwave_sandbox",
-    checkoutUrl: payload.data.link,
+    checkoutUrl: parsedUrl.toString(),
     providerReference: params.txRef,
     message: "Redirecting to Flutterwave secure checkout."
   };
@@ -1314,14 +1675,16 @@ function isGooglePayEligible(config) {
 }
 
 // server/billing/store.ts
+import crypto3 from "node:crypto";
+
+// server/billing/repository.ts
+import crypto2 from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import crypto2 from "node:crypto";
-var DATA_DIR = path.resolve(process.cwd(), "data");
-var DB_FILE = path.join(DATA_DIR, "saas-billing.json");
-function createInitialState() {
+var CURRENT_SCHEMA_VERSION = 2;
+function createInitialSaasState() {
   return {
-    version: 1,
+    version: CURRENT_SCHEMA_VERSION,
     plans: createDefaultPlans(),
     aiCreditPacks: createDefaultAiCreditPacks(),
     addons: createDefaultAddons(),
@@ -1336,60 +1699,218 @@ function createInitialState() {
     coupons: [],
     alertRules: [],
     refunds: [],
-    auditLogs: []
+    auditLogs: [],
+    orgAiConfigs: {},
+    supportRequests: [],
+    backupsMeta: [],
+    lastMigratedAt: (/* @__PURE__ */ new Date()).toISOString()
   };
 }
-var cachedState = null;
-function loadSaasState() {
-  if (cachedState) return cachedState;
-  try {
-    if (fs.existsSync(DB_FILE)) {
-      const raw = fs.readFileSync(DB_FILE, "utf-8");
-      const parsed = JSON.parse(raw);
-      const base = createInitialState();
-      cachedState = {
-        ...base,
-        ...parsed,
-        plans: Array.isArray(parsed.plans) && parsed.plans.length > 0 ? parsed.plans : base.plans,
-        aiCreditPacks: Array.isArray(parsed.aiCreditPacks) && parsed.aiCreditPacks.length > 0 ? parsed.aiCreditPacks : base.aiCreditPacks,
-        addons: Array.isArray(parsed.addons) && parsed.addons.length > 0 ? parsed.addons : base.addons,
-        providerConfig: parsed.providerConfig ? { ...base.providerConfig, ...parsed.providerConfig } : base.providerConfig,
-        subscriptions: parsed.subscriptions || {},
-        billingProfiles: parsed.billingProfiles || {},
-        invoices: Array.isArray(parsed.invoices) ? parsed.invoices : [],
-        payments: Array.isArray(parsed.payments) ? parsed.payments : [],
-        paymentAttempts: Array.isArray(parsed.paymentAttempts) ? parsed.paymentAttempts : [],
-        webhookEvents: Array.isArray(parsed.webhookEvents) ? parsed.webhookEvents : [],
-        aiCreditTransactions: Array.isArray(parsed.aiCreditTransactions) ? parsed.aiCreditTransactions : [],
-        coupons: Array.isArray(parsed.coupons) ? parsed.coupons : [],
-        alertRules: Array.isArray(parsed.alertRules) ? parsed.alertRules : [],
-        refunds: Array.isArray(parsed.refunds) ? parsed.refunds : [],
-        auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : []
-      };
-      return cachedState;
-    }
-  } catch (err) {
-    console.error("Failed to read saas-billing.json, initializing fresh store:", err instanceof Error ? err.message : String(err));
+function migrateSaasState(raw) {
+  const base = createInitialSaasState();
+  const parsed = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const fromVersion = typeof parsed.version === "number" && Number.isFinite(parsed.version) ? parsed.version : 0;
+  const migrated = fromVersion < CURRENT_SCHEMA_VERSION;
+  const state = {
+    version: CURRENT_SCHEMA_VERSION,
+    plans: Array.isArray(parsed.plans) && parsed.plans.length > 0 ? parsed.plans : base.plans,
+    aiCreditPacks: Array.isArray(parsed.aiCreditPacks) && parsed.aiCreditPacks.length > 0 ? parsed.aiCreditPacks : base.aiCreditPacks,
+    addons: Array.isArray(parsed.addons) && parsed.addons.length > 0 ? parsed.addons : base.addons,
+    providerConfig: parsed.providerConfig ? { ...base.providerConfig, ...parsed.providerConfig } : base.providerConfig,
+    subscriptions: parsed.subscriptions && typeof parsed.subscriptions === "object" ? parsed.subscriptions : {},
+    billingProfiles: parsed.billingProfiles && typeof parsed.billingProfiles === "object" ? parsed.billingProfiles : {},
+    invoices: Array.isArray(parsed.invoices) ? parsed.invoices : [],
+    payments: Array.isArray(parsed.payments) ? parsed.payments : [],
+    paymentAttempts: Array.isArray(parsed.paymentAttempts) ? parsed.paymentAttempts : [],
+    webhookEvents: Array.isArray(parsed.webhookEvents) ? parsed.webhookEvents : [],
+    aiCreditTransactions: Array.isArray(parsed.aiCreditTransactions) ? parsed.aiCreditTransactions : [],
+    coupons: Array.isArray(parsed.coupons) ? parsed.coupons : [],
+    alertRules: Array.isArray(parsed.alertRules) ? parsed.alertRules : [],
+    refunds: Array.isArray(parsed.refunds) ? parsed.refunds : [],
+    auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
+    orgAiConfigs: parsed.orgAiConfigs && typeof parsed.orgAiConfigs === "object" ? parsed.orgAiConfigs : {},
+    supportRequests: Array.isArray(parsed.supportRequests) ? parsed.supportRequests : [],
+    backupsMeta: Array.isArray(parsed.backupsMeta) ? parsed.backupsMeta : [],
+    lastMigratedAt: migrated ? (/* @__PURE__ */ new Date()).toISOString() : parsed.lastMigratedAt || (/* @__PURE__ */ new Date()).toISOString()
+  };
+  return { state, migrated, fromVersion };
+}
+var TransactionalBillingRepository = class {
+  constructor(baseDir = path.resolve(process.cwd(), "data")) {
+    this.cached = null;
+    this.mutex = Promise.resolve();
+    this.dataDir = path.resolve(baseDir);
+    this.dbFile = path.join(this.dataDir, "saas-billing.json");
+    this.backupDir = path.join(this.dataDir, "backups");
   }
-  cachedState = createInitialState();
-  saveSaasState(cachedState);
-  return cachedState;
+  ensureDirs() {
+    if (!fs.existsSync(this.dataDir)) {
+      fs.mkdirSync(this.dataDir, { recursive: true });
+    }
+    if (!fs.existsSync(this.backupDir)) {
+      fs.mkdirSync(this.backupDir, { recursive: true });
+    }
+  }
+  atomicWrite(filePath, content) {
+    const tmpFile = `${filePath}.${process.pid}.${Date.now()}.${crypto2.randomBytes(3).toString("hex")}.tmp`;
+    fs.writeFileSync(tmpFile, content, "utf-8");
+    fs.renameSync(tmpFile, filePath);
+  }
+  load() {
+    if (this.cached) return this.cached;
+    this.ensureDirs();
+    try {
+      if (fs.existsSync(this.dbFile)) {
+        const raw = JSON.parse(fs.readFileSync(this.dbFile, "utf-8"));
+        const { state, migrated } = migrateSaasState(raw);
+        this.cached = state;
+        if (migrated) {
+          this.persist(state);
+        }
+        return state;
+      }
+    } catch (err) {
+      console.error("Failed to read billing store, initializing fresh v2 store:", err instanceof Error ? err.message : String(err));
+    }
+    const fresh = createInitialSaasState();
+    this.cached = fresh;
+    this.persist(fresh);
+    return fresh;
+  }
+  persist(state) {
+    this.cached = state;
+    try {
+      this.ensureDirs();
+      this.atomicWrite(this.dbFile, JSON.stringify(state, null, 2));
+    } catch (err) {
+      console.error("Failed to persist billing store:", err instanceof Error ? err.message : String(err));
+      throw new Error("Unable to persist billing state atomically.");
+    }
+  }
+  /**
+   * Executes a read-modify-write callback strictly serialized through an async mutex.
+   * Rolls back in-memory cache if the callback throws before commit.
+   */
+  async withTransaction(fn, options) {
+    const commit = options?.commit !== false;
+    let release;
+    const prev = this.mutex;
+    this.mutex = new Promise((resolve) => {
+      release = resolve;
+    });
+    await prev;
+    try {
+      const current = this.load();
+      const snapshot = structuredClone(current);
+      try {
+        const result = await fn(current);
+        if (commit) {
+          this.persist(current);
+        }
+        return result;
+      } catch (err) {
+        this.cached = snapshot;
+        throw err;
+      }
+    } finally {
+      release();
+    }
+  }
+  /**
+   * Creates a checksummed snapshot backup under data/backups/ and retains the most recent 10 files.
+   */
+  createBackup(createdBy) {
+    this.ensureDirs();
+    const state = this.load();
+    const serialized = JSON.stringify(state, null, 2);
+    const sha256 = crypto2.createHash("sha256").update(serialized, "utf8").digest("hex");
+    const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
+    const id = `bkp_${crypto2.randomBytes(5).toString("hex")}`;
+    const filename = `saas-billing-${stamp}-${id}.json`;
+    const targetPath = path.resolve(this.backupDir, filename);
+    if (!targetPath.startsWith(this.backupDir + path.sep)) {
+      throw new Error("Invalid backup target path.");
+    }
+    this.atomicWrite(targetPath, serialized);
+    const meta = {
+      id,
+      filename,
+      sha256,
+      sizeBytes: Buffer.byteLength(serialized, "utf8"),
+      schemaVersion: state.version,
+      subscriptionCount: Object.keys(state.subscriptions).length,
+      invoiceCount: state.invoices.length,
+      paymentCount: state.payments.length,
+      createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+      createdBy
+    };
+    state.backupsMeta.unshift(meta);
+    if (state.backupsMeta.length > 10) {
+      const evicted = state.backupsMeta.splice(10);
+      for (const old of evicted) {
+        const oldPath = path.resolve(this.backupDir, path.basename(old.filename));
+        if (oldPath.startsWith(this.backupDir + path.sep) && fs.existsSync(oldPath)) {
+          fs.unlinkSync(oldPath);
+        }
+      }
+    }
+    this.persist(state);
+    return meta;
+  }
+  /**
+   * Restores billing state from a previously recorded backup after verifying its SHA-256 checksum.
+   */
+  restoreBackup(filename) {
+    this.ensureDirs();
+    const safeName = path.basename(filename);
+    const state = this.load();
+    const recorded = state.backupsMeta.find((b) => b.filename === safeName);
+    if (!recorded) {
+      throw new Error("Backup record not found in registry.");
+    }
+    const targetPath = path.resolve(this.backupDir, safeName);
+    if (!targetPath.startsWith(this.backupDir + path.sep) || !fs.existsSync(targetPath)) {
+      throw new Error("Backup file is missing or invalid.");
+    }
+    const rawText = fs.readFileSync(targetPath, "utf-8");
+    const actualHash = crypto2.createHash("sha256").update(rawText, "utf8").digest("hex");
+    if (actualHash !== recorded.sha256) {
+      throw new Error("Backup integrity check failed (SHA-256 mismatch). Restore aborted.");
+    }
+    const { state: restored } = migrateSaasState(JSON.parse(rawText));
+    restored.backupsMeta = state.backupsMeta;
+    this.persist(restored);
+    return restored;
+  }
+  getStatus() {
+    const state = this.load();
+    const requested = (process.env.BILLING_STORAGE_BACKEND || "file_transactional").trim().toLowerCase();
+    return {
+      activeBackend: "file_transactional",
+      requestedBackend: requested,
+      schemaVersion: state.version,
+      durableMultiInstance: false,
+      firestoreAdminReady: false,
+      notes: "Using mutex-serialized atomic local JSON storage with SHA-256 backups. For multi-instance cloud durability via Firebase Admin SDK, upgrade the GCP project from Starter Tier and attach roles/datastore.user.",
+      backupCount: state.backupsMeta.length,
+      lastBackupAt: state.backupsMeta[0]?.createdAt
+    };
+  }
+};
+var defaultBillingRepo = new TransactionalBillingRepository();
+
+// server/billing/store.ts
+function loadSaasState() {
+  return defaultBillingRepo.load();
 }
 function saveSaasState(state) {
-  cachedState = state;
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    const tmpFile = `${DB_FILE}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify(state, null, 2), "utf-8");
-    fs.renameSync(tmpFile, DB_FILE);
-  } catch (err) {
-    console.error("Failed to persist saas-billing.json:", err instanceof Error ? err.message : String(err));
-  }
+  defaultBillingRepo.persist(state);
+}
+function withBillingTransaction(fn, options) {
+  return defaultBillingRepo.withTransaction(fn, options);
 }
 function newId(prefix) {
-  return `${prefix}_${crypto2.randomBytes(6).toString("hex")}`;
+  return `${prefix}_${crypto3.randomBytes(6).toString("hex")}`;
 }
 function appendSubscriptionAudit(state, entry) {
   state.auditLogs.unshift({
@@ -1407,19 +1928,53 @@ function nextInvoiceNumber(state) {
   return `MBMS-${year}-${seq}`;
 }
 
-// server/billing/router.ts
-var PLATFORM_ADMIN_EMAIL = "humphreypatrick269@gmail.com";
-var rateBuckets = /* @__PURE__ */ new Map();
-function checkRateLimit(key, maxRequests = 60, windowMs = 6e4) {
-  const now = Date.now();
-  const bucket = rateBuckets.get(key);
-  if (!bucket || bucket.resetAt <= now) {
-    rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+// server/security.ts
+var VALID_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+function isValidEntityId(value) {
+  return typeof value === "string" && VALID_ID_REGEX.test(value);
+}
+var SlidingWindowRateLimiter = class {
+  constructor() {
+    this.buckets = /* @__PURE__ */ new Map();
+  }
+  allow(key, maxRequests, windowMs, now = Date.now()) {
+    const existing = this.buckets.get(key);
+    if (!existing || existing.resetAt <= now) {
+      this.buckets.set(key, { count: 1, resetAt: now + windowMs });
+      return true;
+    }
+    if (existing.count >= maxRequests) return false;
+    existing.count += 1;
     return true;
   }
-  if (bucket.count >= maxRequests) return false;
-  bucket.count += 1;
-  return true;
+  prune(now = Date.now()) {
+    for (const [key, bucket] of this.buckets.entries()) {
+      if (bucket.resetAt <= now) {
+        this.buckets.delete(key);
+      }
+    }
+  }
+};
+function sanitizePublicError(raw, fallback = "An unexpected error occurred.") {
+  const msg = raw instanceof Error ? raw.message : typeof raw === "string" ? raw : fallback;
+  return msg.replace(/FLWSECK[_A-Z0-9-]+/gi, "[REDACTED_KEY]").replace(/FLWPUBK[_A-Z0-9-]+/gi, "[REDACTED_KEY]").replace(/sk-[a-zA-Z0-9_-]{12,}/g, "[REDACTED_KEY]").replace(/AIza[a-zA-Z0-9_-]{20,}/g, "[REDACTED_KEY]").slice(0, 320);
+}
+function securityHeadersMiddleware(req, res, next) {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  if (req.originalUrl.startsWith("/api")) {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    res.setHeader("Pragma", "no-cache");
+  }
+  next();
+}
+
+// server/billing/router.ts
+var PLATFORM_ADMIN_EMAIL = "humphreypatrick269@gmail.com";
+var billingRateLimiter = new SlidingWindowRateLimiter();
+function checkRateLimit(key, maxRequests = 60, windowMs = 6e4) {
+  return billingRateLimiter.allow(key, maxRequests, windowMs);
 }
 function isPlatformAdminUser(user) {
   return Boolean(user?.emailVerified && user.email?.toLowerCase() === PLATFORM_ADMIN_EMAIL.toLowerCase());
@@ -1693,12 +2248,16 @@ async function enforceAndMeterAiRequest(params) {
     };
   }
   const monthlyRemaining = Math.max(0, balance.monthlyAllowance - sub.aiCreditsUsedThisPeriod);
+  let deductedFromMonthly = 0;
+  let deductedFromAddon = 0;
   if (monthlyRemaining >= cost) {
+    deductedFromMonthly = cost;
     sub.aiCreditsUsedThisPeriod += cost;
   } else {
-    const fromAddon = cost - monthlyRemaining;
+    deductedFromMonthly = monthlyRemaining;
+    deductedFromAddon = cost - monthlyRemaining;
     sub.aiCreditsUsedThisPeriod = balance.monthlyAllowance;
-    sub.addonCreditsRemaining = Math.max(0, sub.addonCreditsRemaining - fromAddon);
+    sub.addonCreditsRemaining = Math.max(0, sub.addonCreditsRemaining - deductedFromAddon);
   }
   sub.updatedAt = now.toISOString();
   const updatedBalance = getAiCreditBalance(plan, sub);
@@ -1722,8 +2281,37 @@ async function enforceAndMeterAiRequest(params) {
     allowed: true,
     creditCost: cost,
     creditsRemaining: updatedBalance.remainingTotal,
-    planId: sub.planId
+    planId: sub.planId,
+    deductedFromMonthly,
+    deductedFromAddon
   };
+}
+function refundAiCreditsForFailure(params) {
+  const { orgId, user, deductedFromMonthly, deductedFromAddon, reason } = params;
+  const totalRefund = deductedFromMonthly + deductedFromAddon;
+  if (totalRefund <= 0) return;
+  const state = loadSaasState();
+  const sub = state.subscriptions[orgId];
+  if (!sub) return;
+  const plan = state.plans.find((p) => p.id === sub.planId);
+  if (!plan) return;
+  sub.aiCreditsUsedThisPeriod = Math.max(0, sub.aiCreditsUsedThisPeriod - deductedFromMonthly);
+  sub.addonCreditsRemaining = (sub.addonCreditsRemaining || 0) + deductedFromAddon;
+  sub.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+  const updatedBalance = getAiCreditBalance(plan, sub);
+  state.aiCreditTransactions.unshift({
+    id: newId("aic"),
+    orgId,
+    userId: user.localId,
+    userEmail: user.email || "",
+    feature: "basic_ai",
+    specialist: "refund_on_error",
+    delta: totalRefund,
+    balanceAfter: updatedBalance.remainingTotal,
+    note: `Auto-refund after analysis error: ${reason.slice(0, 120)}`,
+    createdAt: sub.updatedAt
+  });
+  saveSaasState(state);
 }
 var InitTrialSchema = z2.object({
   orgId: z2.string().min(1).max(128),
@@ -1784,14 +2372,26 @@ var AlertRuleSchema = z2.object({
 });
 function createBillingRouter(verifyToken, cfg) {
   const router = express.Router();
-  async function requireOrgAccess(req, res, orgId, requireAdmin = false) {
+  const asyncHandler = (fn) => (req, res, next) => {
+    Promise.resolve(fn(req, res, next)).catch(next);
+  };
+  async function requireAuth(req, res) {
     const authHeader = req.headers.authorization;
     const { user, reason } = await verifyToken(authHeader);
     if (!user || !authHeader) {
       res.status(401).json({ error: reason || "Authentication required." });
       return null;
     }
-    const idToken = authHeader.slice(7).trim();
+    return { user, idToken: authHeader.slice(7).trim() };
+  }
+  async function requireOrgAccess(req, res, orgId, requireAdmin = false) {
+    const authRes = await requireAuth(req, res);
+    if (!authRes) return null;
+    if (!isValidEntityId(orgId)) {
+      res.status(400).json({ error: "Invalid organization identifier format." });
+      return null;
+    }
+    const { user, idToken } = authRes;
     const platformAdmin = isPlatformAdminUser(user);
     if (platformAdmin) {
       return { user, idToken, isPlatformAdmin: true };
@@ -1808,16 +2408,13 @@ function createBillingRouter(verifyToken, cfg) {
     return { user, idToken, isPlatformAdmin: false };
   }
   async function requirePlatformAdmin(req, res) {
-    const { user, reason } = await verifyToken(req.headers.authorization);
-    if (!user) {
-      res.status(401).json({ error: reason || "Authentication required." });
-      return null;
-    }
-    if (!isPlatformAdminUser(user)) {
+    const authRes = await requireAuth(req, res);
+    if (!authRes) return null;
+    if (!isPlatformAdminUser(authRes.user)) {
       res.status(403).json({ error: "Platform Super Administrator access required." });
       return null;
     }
-    return user;
+    return authRes.user;
   }
   router.get("/billing/catalog", (_req, res) => {
     const state = loadSaasState();
@@ -1841,7 +2438,7 @@ function createBillingRouter(verifyToken, cfg) {
       }
     });
   });
-  router.get("/billing/subscription/:orgId", async (req, res) => {
+  router.get("/billing/subscription/:orgId", asyncHandler(async (req, res) => {
     const orgId = String(req.params.orgId || "").trim();
     const authCtx = await requireOrgAccess(req, res, orgId, false);
     if (!authCtx) return;
@@ -1878,8 +2475,9 @@ function createBillingRouter(verifyToken, cfg) {
       auditLogs: state.auditLogs.filter((a) => a.orgId === orgId).slice(0, 60),
       isPlatformAdmin: authCtx.isPlatformAdmin
     });
-  });
-  router.post("/billing/organizations/init-trial", async (req, res) => {
+  }));
+  router.post("/billing/organizations/init-trial", asyncHandler(async (req, res) => {
+    if (!await requireAuth(req, res)) return;
     const parsed = InitTrialSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: "Invalid trial initialization request." });
@@ -1940,8 +2538,9 @@ function createBillingRouter(verifyToken, cfg) {
     });
     saveSaasState(state);
     res.status(201).json({ subscription: sub, created: true });
-  });
-  router.post("/billing/quote", async (req, res) => {
+  }));
+  router.post("/billing/quote", asyncHandler(async (req, res) => {
+    if (!await requireAuth(req, res)) return;
     const parsed = QuoteSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: "Invalid quote request." });
@@ -1974,12 +2573,13 @@ function createBillingRouter(verifyToken, cfg) {
       ...quote,
       couponNotFound: Boolean(parsed.data.couponCode && !coupon)
     });
-  });
-  router.post("/billing/checkout/initiate", async (req, res) => {
+  }));
+  router.post("/billing/checkout/initiate", asyncHandler(async (req, res) => {
     if (!checkRateLimit(`checkout_${req.ip}`, 30, 6e4)) {
       res.status(429).json({ error: "Too many checkout requests. Please wait a moment." });
       return;
     }
+    if (!await requireAuth(req, res)) return;
     const parsed = CheckoutSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: "Invalid checkout parameters." });
@@ -1988,6 +2588,10 @@ function createBillingRouter(verifyToken, cfg) {
     const authCtx = await requireOrgAccess(req, res, parsed.data.orgId, true);
     if (!authCtx) return;
     const state = loadSaasState();
+    if (!state.providerConfig.flutterwaveEnabled) {
+      res.status(503).json({ error: "Payments are temporarily paused by the platform administrator." });
+      return;
+    }
     const sub = state.subscriptions[parsed.data.orgId];
     if (!sub) {
       res.status(400).json({ error: "Initialize your organization subscription before checkout." });
@@ -2045,26 +2649,53 @@ function createBillingRouter(verifyToken, cfg) {
       if (quote.couponValid && coupon) validCouponCode = coupon.code;
       description = `Meridian BMS ${targetPlan.name} (${parsed.data.interval})`;
     }
-    const txRef = `MBMS-${Date.now()}-${crypto3.randomBytes(4).toString("hex").toUpperCase()}`;
-    const paymentOptions = parsed.data.paymentMethod === "mobile_money" && parsed.data.currency === "UGX" ? "mobilemoneyuganda" : parsed.data.paymentMethod === "bank_transfer" ? "banktransfer" : "card";
-    const redirectBase = parsed.data.redirectUrl || process.env.APP_URL || "http://localhost:3000";
-    const initResult = await initiateFlutterwaveCheckout({
-      txRef,
-      amount: expectedAmount,
-      currency: parsed.data.currency,
-      customerEmail: state.billingProfiles[parsed.data.orgId]?.billingEmail || authCtx.user.email || "",
-      customerName: sub.orgName,
-      title: "Meridian BMS Subscription",
-      description,
-      redirectUrl: redirectBase,
-      paymentOptions,
-      meta: {
-        orgId: parsed.data.orgId,
-        planId: parsed.data.planId || "",
-        creditPackId: parsed.data.creditPackId || "",
-        interval: parsed.data.interval
+    if (parsed.data.paymentMethod === "mobile_money") {
+      if (parsed.data.currency !== "UGX") {
+        res.status(400).json({ error: "Uganda Mobile Money is only available for UGX payments. Switch currency to UGX or choose Card / Bank Transfer." });
+        return;
       }
-    });
+      if (!state.providerConfig.ugandaMobileMoneyEnabled) {
+        res.status(403).json({ error: "Uganda Mobile Money is currently disabled by the platform administrator." });
+        return;
+      }
+    }
+    const txRef = `MBMS-${Date.now()}-${crypto4.randomBytes(4).toString("hex").toUpperCase()}`;
+    const paymentOptions = parsed.data.paymentMethod === "mobile_money" ? "mobilemoneyuganda" : parsed.data.paymentMethod === "bank_transfer" ? "banktransfer" : "card";
+    let redirectBase = process.env.APP_URL || "http://localhost:3000";
+    if (parsed.data.redirectUrl) {
+      try {
+        const parsedRedirect = new URL(parsed.data.redirectUrl);
+        if (parsedRedirect.protocol === "https:" || parsedRedirect.protocol === "http:") {
+          redirectBase = parsedRedirect.toString();
+        }
+      } catch {
+      }
+    }
+    let initResult;
+    try {
+      initResult = await initiateFlutterwaveCheckout({
+        txRef,
+        amount: expectedAmount,
+        currency: parsed.data.currency,
+        customerEmail: state.billingProfiles[parsed.data.orgId]?.billingEmail || authCtx.user.email || "",
+        customerName: sub.orgName,
+        title: "Meridian BMS Subscription",
+        description,
+        redirectUrl: redirectBase,
+        paymentOptions,
+        meta: {
+          orgId: parsed.data.orgId,
+          planId: parsed.data.planId || "",
+          creditPackId: parsed.data.creditPackId || "",
+          interval: parsed.data.interval
+        }
+      });
+    } catch (err) {
+      const message = sanitizePublicError(err, "Unable to reach Flutterwave checkout.");
+      console.error("Checkout initiation failed:", message);
+      res.status(502).json({ error: message });
+      return;
+    }
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
     const attemptEnv = initResult.mode === "flutterwave_live" ? "production" : initResult.mode === "flutterwave_sandbox" ? "sandbox" : "simulated_sandbox";
     state.paymentAttempts.unshift({
@@ -2105,8 +2736,9 @@ function createBillingRouter(verifyToken, cfg) {
       taxAmount,
       recurringNotice: parsed.data.paymentMethod === "card" ? "Auto-renewal enabled upon successful payment verification." : "Manual renewal applies for mobile money / bank transfer payments."
     });
-  });
-  router.post("/billing/payments/verify", async (req, res) => {
+  }));
+  router.post("/billing/payments/verify", asyncHandler(async (req, res) => {
+    if (!await requireAuth(req, res)) return;
     const parsed = VerifyPaymentSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: "Invalid payment verification payload." });
@@ -2122,10 +2754,18 @@ function createBillingRouter(verifyToken, cfg) {
     }
     const runtime = getFlutterwaveRuntimeStatus();
     if (attempt.environment !== "simulated_sandbox" && runtime.configured) {
-      const verified = await verifyFlutterwaveTransaction({
-        txRef: attempt.txRef,
-        providerTxId: parsed.data.providerTxId
-      });
+      let verified;
+      try {
+        verified = await verifyFlutterwaveTransaction({
+          txRef: attempt.txRef,
+          providerTxId: parsed.data.providerTxId
+        });
+      } catch (err) {
+        const message = sanitizePublicError(err, "Unable to verify transaction with Flutterwave.");
+        console.error("Payment verification upstream error:", message);
+        res.status(502).json({ error: message });
+        return;
+      }
       if (!verified.verified) {
         if (verified.status === "failed") {
           attempt.status = "failed";
@@ -2231,8 +2871,8 @@ function createBillingRouter(verifyToken, cfg) {
       invoice: result.invoice,
       payment: result.payment
     });
-  });
-  router.post("/billing/webhooks/flutterwave", async (req, res) => {
+  }));
+  router.post("/billing/webhooks/flutterwave", asyncHandler(async (req, res) => {
     if (!checkRateLimit(`webhook_${req.ip}`, 120, 6e4)) {
       res.status(429).json({ error: "Rate limit exceeded." });
       return;
@@ -2276,10 +2916,29 @@ function createBillingRouter(verifyToken, cfg) {
       res.json({ received: true, duplicate: true });
       return;
     }
-    const verified = await verifyFlutterwaveTransaction({
-      txRef,
-      providerTxId: body.data?.id !== void 0 ? String(body.data.id) : void 0
-    });
+    let verified;
+    try {
+      verified = await verifyFlutterwaveTransaction({
+        txRef,
+        providerTxId: body.data?.id !== void 0 ? String(body.data.id) : void 0
+      });
+    } catch (err) {
+      const message = sanitizePublicError(err, "Unable to reach Flutterwave verification API.");
+      state.webhookEvents.unshift({
+        id: newId("wh"),
+        eventId,
+        provider: "flutterwave",
+        txRef,
+        eventType,
+        signatureValid: true,
+        processedStatus: "error",
+        summary: message.slice(0, 200),
+        receivedAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+      saveSaasState(state);
+      res.status(502).json({ received: true, verified: false, error: message });
+      return;
+    }
     if (!verified.verified) {
       state.webhookEvents.unshift({
         id: newId("wh"),
@@ -2320,8 +2979,9 @@ function createBillingRouter(verifyToken, cfg) {
     });
     saveSaasState(state);
     res.status(200).json({ received: true, verified: result.ok, duplicate: Boolean(result.duplicate) });
-  });
-  router.post("/billing/subscription/downgrade", async (req, res) => {
+  }));
+  router.post("/billing/subscription/downgrade", asyncHandler(async (req, res) => {
+    if (!await requireAuth(req, res)) return;
     const parsed = DowngradeSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: "Invalid downgrade request." });
@@ -2355,12 +3015,13 @@ function createBillingRouter(verifyToken, cfg) {
       actorUid: authCtx.user.localId,
       actorEmail: authCtx.user.email || "",
       action: "plan_downgrade_scheduled",
-      summary: parsed.data.immediate ? `Immediate downgrade applied to ${targetPlan.name}. Existing business records preserved.` : `Scheduled downgrade to ${targetPlan.name} (${parsed.data.interval}) at period end (${sub.currentPeriodEnd.slice(0, 10)}).`
+      summary: parsed.data.immediate ? `Immediate downgrade applied to ${targetPlan.name}. Existing business records preserved.` : `Scheduled downgrade to ${targetPlan.name} (${parsed.data.interval}) at period end (${sub.currentPeriodEnd?.slice(0, 10) || "end of term"}).`
     });
     saveSaasState(state);
     res.json({ subscription: sub });
-  });
-  router.post("/billing/subscription/cancel", async (req, res) => {
+  }));
+  router.post("/billing/subscription/cancel", asyncHandler(async (req, res) => {
+    if (!await requireAuth(req, res)) return;
     const parsed = CancelSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: "Invalid cancellation request." });
@@ -2388,12 +3049,13 @@ function createBillingRouter(verifyToken, cfg) {
       actorUid: authCtx.user.localId,
       actorEmail: authCtx.user.email || "",
       action: "subscription_canceled",
-      summary: parsed.data.immediate ? `Canceled immediately. Records remain preserved for read & export. ${parsed.data.reason || ""}` : `Canceled at end of paid period (${sub.currentPeriodEnd.slice(0, 10)}). Auto-renewal stopped. ${parsed.data.reason || ""}`
+      summary: parsed.data.immediate ? `Canceled immediately. Records remain preserved for read & export. ${parsed.data.reason || ""}` : `Canceled at end of paid period (${sub.currentPeriodEnd?.slice(0, 10) || "end of term"}). Auto-renewal stopped. ${parsed.data.reason || ""}`
     });
     saveSaasState(state);
     res.json({ subscription: sub });
-  });
-  router.put("/billing/profile", async (req, res) => {
+  }));
+  router.put("/billing/profile", asyncHandler(async (req, res) => {
+    if (!await requireAuth(req, res)) return;
     const parsed = BillingProfileSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: "Invalid billing profile fields." });
@@ -2416,8 +3078,9 @@ function createBillingRouter(verifyToken, cfg) {
     });
     saveSaasState(state);
     res.json({ billingProfile: profile });
-  });
-  router.post("/billing/alerts", async (req, res) => {
+  }));
+  router.post("/billing/alerts", asyncHandler(async (req, res) => {
+    if (!await requireAuth(req, res)) return;
     const parsed = AlertRuleSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: "Invalid alert rule payload." });
@@ -2444,8 +3107,8 @@ function createBillingRouter(verifyToken, cfg) {
     state.alertRules.unshift(rule);
     saveSaasState(state);
     res.status(201).json({ alertRule: rule });
-  });
-  router.get("/admin/saas/overview", async (req, res) => {
+  }));
+  router.get("/admin/saas/overview", asyncHandler(async (req, res) => {
     const user = await requirePlatformAdmin(req, res);
     if (!user) return;
     const state = loadSaasState();
@@ -2470,10 +3133,14 @@ function createBillingRouter(verifyToken, cfg) {
       webhookEvents: state.webhookEvents.slice(0, 100),
       coupons: state.coupons,
       refunds: state.refunds,
-      auditLogs: state.auditLogs.slice(0, 150)
+      auditLogs: state.auditLogs.slice(0, 150),
+      storageStatus: defaultBillingRepo.getStatus(),
+      backupsMeta: state.backupsMeta,
+      supportRequests: state.supportRequests.slice(0, 100),
+      aiProviders: getConfiguredProviders()
     });
-  });
-  router.put("/admin/saas/plans/:planId", async (req, res) => {
+  }));
+  router.put("/admin/saas/plans/:planId", asyncHandler(async (req, res) => {
     const user = await requirePlatformAdmin(req, res);
     if (!user) return;
     const state = loadSaasState();
@@ -2508,8 +3175,8 @@ function createBillingRouter(verifyToken, cfg) {
     });
     saveSaasState(state);
     res.json({ plan: state.plans[idx] });
-  });
-  router.patch("/admin/saas/subscriptions/:orgId", async (req, res) => {
+  }));
+  router.patch("/admin/saas/subscriptions/:orgId", asyncHandler(async (req, res) => {
     const user = await requirePlatformAdmin(req, res);
     if (!user) return;
     const state = loadSaasState();
@@ -2557,8 +3224,8 @@ function createBillingRouter(verifyToken, cfg) {
     });
     saveSaasState(state);
     res.json({ subscription: sub });
-  });
-  router.post("/admin/saas/coupons", async (req, res) => {
+  }));
+  router.post("/admin/saas/coupons", asyncHandler(async (req, res) => {
     const user = await requirePlatformAdmin(req, res);
     if (!user) return;
     const schema = z2.object({
@@ -2601,8 +3268,8 @@ function createBillingRouter(verifyToken, cfg) {
     });
     saveSaasState(state);
     res.status(201).json({ coupon });
-  });
-  router.patch("/admin/saas/providers", async (req, res) => {
+  }));
+  router.patch("/admin/saas/providers", asyncHandler(async (req, res) => {
     const user = await requirePlatformAdmin(req, res);
     if (!user) return;
     const state = loadSaasState();
@@ -2627,8 +3294,8 @@ function createBillingRouter(verifyToken, cfg) {
     });
     saveSaasState(state);
     res.json({ providerConfig: state.providerConfig });
-  });
-  router.post("/admin/saas/refunds", async (req, res) => {
+  }));
+  router.post("/admin/saas/refunds", asyncHandler(async (req, res) => {
     const user = await requirePlatformAdmin(req, res);
     if (!user) return;
     const schema = z2.object({
@@ -2646,7 +3313,14 @@ function createBillingRouter(verifyToken, cfg) {
       res.status(404).json({ error: "Successful payment not found." });
       return;
     }
-    const providerRefund = payment.providerTxId ? await refundFlutterwaveTransaction({ providerTxId: payment.providerTxId, amount: payment.amount }) : { ok: true, status: "simulated_sandbox", message: "Recorded locally." };
+    let providerRefund;
+    try {
+      providerRefund = payment.providerTxId ? await refundFlutterwaveTransaction({ providerTxId: payment.providerTxId, amount: payment.amount }) : { ok: true, status: "simulated_sandbox", message: "Recorded locally." };
+    } catch (err) {
+      const message = sanitizePublicError(err, "Unable to reach Flutterwave refund API.");
+      res.status(502).json({ error: message });
+      return;
+    }
     if (!providerRefund.ok) {
       res.status(502).json({ error: providerRefund.message });
       return;
@@ -2676,7 +3350,260 @@ function createBillingRouter(verifyToken, cfg) {
     });
     saveSaasState(state);
     res.status(201).json({ refund, message: providerRefund.message });
-  });
+  }));
+  router.get("/billing/support-requests/:orgId", asyncHandler(async (req, res) => {
+    const orgId = String(req.params.orgId || "").trim();
+    const authCtx = await requireOrgAccess(req, res, orgId, false);
+    if (!authCtx) return;
+    const state = loadSaasState();
+    res.json({
+      requests: state.supportRequests.filter((r) => r.orgId === orgId).slice(0, 50)
+    });
+  }));
+  router.post("/billing/support-requests", asyncHandler(async (req, res) => {
+    if (!checkRateLimit(`support_${req.ip}`, 20, 6e4)) {
+      res.status(429).json({ error: "Too many requests. Please try again shortly." });
+      return;
+    }
+    if (!await requireAuth(req, res)) return;
+    const schema = z2.object({
+      orgId: z2.string().min(1).max(128),
+      orgName: z2.string().min(1).max(140),
+      type: z2.enum(["support", "addon_inquiry", "data_export", "account_deletion", "enterprise_quote"]),
+      subject: z2.string().trim().min(3).max(160),
+      details: z2.string().trim().min(5).max(2e3)
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Please provide a valid subject and details for your request." });
+      return;
+    }
+    const authCtx = await requireOrgAccess(req, res, parsed.data.orgId, false);
+    if (!authCtx) return;
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const record = await withBillingTransaction((state) => {
+      const item = {
+        id: newId("req"),
+        orgId: parsed.data.orgId,
+        orgName: parsed.data.orgName,
+        userEmail: authCtx.user.email || "",
+        userUid: authCtx.user.localId,
+        type: parsed.data.type,
+        subject: parsed.data.subject,
+        details: parsed.data.details,
+        status: "open",
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      state.supportRequests.unshift(item);
+      if (state.supportRequests.length > 500) {
+        state.supportRequests = state.supportRequests.slice(0, 500);
+      }
+      appendSubscriptionAudit(state, {
+        orgId: parsed.data.orgId,
+        actorUid: authCtx.user.localId,
+        actorEmail: authCtx.user.email || "",
+        action: `request_${parsed.data.type}`,
+        summary: `Submitted ${parsed.data.type} request: ${parsed.data.subject}`
+      });
+      return item;
+    });
+    res.status(201).json({ request: record });
+  }));
+  router.get("/ai/org-config/:orgId", asyncHandler(async (req, res) => {
+    const orgId = String(req.params.orgId || "").trim();
+    const authCtx = await requireOrgAccess(req, res, orgId, false);
+    if (!authCtx) return;
+    const state = loadSaasState();
+    const config = state.orgAiConfigs[orgId] || {
+      orgId,
+      customInstructions: "",
+      preferredProvider: "gemini",
+      defaultMode: "fast",
+      updatedByEmail: "",
+      updatedAt: ""
+    };
+    const sub = state.subscriptions[orgId] || null;
+    const plan = sub ? state.plans.find((p) => p.id === sub.planId) || null : null;
+    const access = evaluateFeatureAccess({
+      subscription: sub,
+      plan,
+      feature: "org_ai_instructions"
+    });
+    res.json({ config, canEdit: access.allowed || authCtx.isPlatformAdmin, access });
+  }));
+  router.put("/ai/org-config/:orgId", asyncHandler(async (req, res) => {
+    const orgId = String(req.params.orgId || "").trim();
+    const authCtx = await requireOrgAccess(req, res, orgId, true);
+    if (!authCtx) return;
+    const schema = z2.object({
+      customInstructions: z2.string().max(1200),
+      preferredProvider: z2.enum(["gemini", "openai", "anthropic"]).default("gemini"),
+      defaultMode: z2.enum(["fast", "deep"]).default("fast")
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid AI governance configuration." });
+      return;
+    }
+    const updated = await withBillingTransaction((state) => {
+      const sub = state.subscriptions[orgId] || null;
+      const plan = sub ? state.plans.find((p) => p.id === sub.planId) || null : null;
+      const access = evaluateFeatureAccess({
+        subscription: sub,
+        plan,
+        feature: "org_ai_instructions"
+      });
+      if (!access.allowed && !authCtx.isPlatformAdmin) {
+        return { forbidden: true, access };
+      }
+      const next = {
+        orgId,
+        customInstructions: parsed.data.customInstructions.trim(),
+        preferredProvider: parsed.data.preferredProvider,
+        defaultMode: parsed.data.defaultMode,
+        updatedByEmail: authCtx.user.email || "",
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      state.orgAiConfigs[orgId] = next;
+      appendSubscriptionAudit(state, {
+        orgId,
+        actorUid: authCtx.user.localId,
+        actorEmail: authCtx.user.email || "",
+        action: "org_ai_config_updated",
+        summary: `Updated organization AI instructions (${next.customInstructions.length} chars, preferred=${next.preferredProvider}).`
+      });
+      return { forbidden: false, config: next };
+    });
+    if (updated.forbidden) {
+      res.status(403).json({
+        error: updated.access.reason,
+        requiredPlan: updated.access.requiredPlan,
+        feature: "org_ai_instructions"
+      });
+      return;
+    }
+    res.json({ config: updated.config });
+  }));
+  router.get("/admin/saas/health", asyncHandler(async (req, res) => {
+    const user = await requirePlatformAdmin(req, res);
+    if (!user) return;
+    const state = loadSaasState();
+    const flw = getFlutterwaveRuntimeStatus();
+    const gpay = isGooglePayEligible(state.providerConfig);
+    res.json({
+      storage: defaultBillingRepo.getStatus(),
+      aiProviders: getConfiguredProviders(),
+      payments: {
+        flutterwaveEnabled: state.providerConfig.flutterwaveEnabled,
+        flutterwaveConfigured: flw.configured,
+        environment: flw.configured ? flw.environment : "simulated_sandbox",
+        webhookConfigured: flw.webhookConfigured,
+        googlePayEnabled: gpay.enabled,
+        googlePayReason: gpay.reason
+      },
+      metrics: {
+        subscriptionCount: Object.keys(state.subscriptions).length,
+        invoiceCount: state.invoices.length,
+        paymentCount: state.payments.length,
+        webhookCount: state.webhookEvents.length,
+        openSupportRequests: state.supportRequests.filter((r) => r.status !== "resolved").length,
+        auditLogCount: state.auditLogs.length
+      },
+      backupsMeta: state.backupsMeta,
+      checkedAt: (/* @__PURE__ */ new Date()).toISOString()
+    });
+  }));
+  router.get("/admin/saas/backups", asyncHandler(async (req, res) => {
+    const user = await requirePlatformAdmin(req, res);
+    if (!user) return;
+    const state = loadSaasState();
+    res.json({
+      storage: defaultBillingRepo.getStatus(),
+      backups: state.backupsMeta
+    });
+  }));
+  router.post("/admin/saas/backups", asyncHandler(async (req, res) => {
+    const user = await requirePlatformAdmin(req, res);
+    if (!user) return;
+    const meta = await withBillingTransaction((state) => {
+      const created = defaultBillingRepo.createBackup(user.email || user.localId);
+      appendSubscriptionAudit(state, {
+        orgId: "platform",
+        actorUid: user.localId,
+        actorEmail: user.email || "",
+        action: "admin_backup_created",
+        summary: `Created SHA-256 checksummed billing backup ${created.filename}.`
+      });
+      return created;
+    });
+    res.status(201).json({ backup: meta });
+  }));
+  router.post("/admin/saas/backups/restore", asyncHandler(async (req, res) => {
+    const user = await requirePlatformAdmin(req, res);
+    if (!user) return;
+    const schema = z2.object({ filename: z2.string().min(4).max(160) });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid backup filename." });
+      return;
+    }
+    try {
+      const restored = defaultBillingRepo.restoreBackup(parsed.data.filename);
+      appendSubscriptionAudit(restored, {
+        orgId: "platform",
+        actorUid: user.localId,
+        actorEmail: user.email || "",
+        action: "admin_backup_restored",
+        summary: `Verified checksum and restored billing snapshot ${parsed.data.filename}.`
+      });
+      saveSaasState(restored);
+      res.json({
+        ok: true,
+        schemaVersion: restored.version,
+        subscriptionCount: Object.keys(restored.subscriptions).length
+      });
+    } catch (err) {
+      res.status(400).json({ error: sanitizePublicError(err, "Backup restore failed.") });
+    }
+  }));
+  router.get("/admin/saas/support-requests", asyncHandler(async (req, res) => {
+    const user = await requirePlatformAdmin(req, res);
+    if (!user) return;
+    const state = loadSaasState();
+    res.json({ requests: state.supportRequests.slice(0, 150) });
+  }));
+  router.patch("/admin/saas/support-requests/:id", asyncHandler(async (req, res) => {
+    const user = await requirePlatformAdmin(req, res);
+    if (!user) return;
+    const schema = z2.object({
+      status: z2.enum(["open", "in_review", "resolved"])
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid request status." });
+      return;
+    }
+    const result = await withBillingTransaction((state) => {
+      const target = state.supportRequests.find((r) => r.id === req.params.id);
+      if (!target) return null;
+      target.status = parsed.data.status;
+      target.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      appendSubscriptionAudit(state, {
+        orgId: target.orgId,
+        actorUid: user.localId,
+        actorEmail: user.email || "",
+        action: "admin_support_status_updated",
+        summary: `Marked ${target.type} request ${target.id} as ${parsed.data.status}.`
+      });
+      return target;
+    });
+    if (!result) {
+      res.status(404).json({ error: "Support request not found." });
+      return;
+    }
+    res.json({ request: result });
+  }));
   return router;
 }
 
@@ -2738,7 +3665,7 @@ var AnalyzeSchema = z3.object({
   orgId: z3.string().min(1).max(128).optional(),
   question: z3.string().trim().min(2).max(2e3),
   companyContext: z3.record(z3.string(), z3.unknown()),
-  provider: z3.enum(["gemini", "openai_compatible"]).optional().default("gemini"),
+  provider: z3.enum(["gemini", "openai", "anthropic", "openai_compatible"]).optional().default("gemini"),
   specialist: z3.enum(["auto", "executive", "finance", "sales", "inventory", "hr", "operations", "reporting"]).optional().default("auto"),
   mode: z3.enum(["fast", "deep"]).optional().default("fast"),
   history: z3.array(
@@ -2748,25 +3675,92 @@ var AnalyzeSchema = z3.object({
     })
   ).max(12).optional()
 });
+var globalApiLimiter = new SlidingWindowRateLimiter();
 async function startServer() {
   const app = express2();
   app.disable("x-powered-by");
+  app.set("trust proxy", 1);
+  app.use(securityHeadersMiddleware);
   app.use(express2.json({ limit: "512kb" }));
+  app.use("/api", (req, res, next) => {
+    const key = `api_${req.ip || "unknown"}`;
+    if (!globalApiLimiter.allow(key, 180, 6e4)) {
+      res.status(429).json({ error: "Rate limit exceeded. Please wait briefly before retrying." });
+      return;
+    }
+    next();
+  });
   app.get("/api/health", (_req, res) => {
     const flw = getFlutterwaveRuntimeStatus();
+    const state = loadSaasState();
+    const gpay = isGooglePayEligible(state.providerConfig);
+    const providers = getConfiguredProviders().map((p) => ({
+      id: p.id,
+      configured: p.configured
+    }));
     res.json({
       ok: true,
-      aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      version: "2.0.0",
+      aiConfigured: providers.some((p) => p.configured),
+      aiProviders: providers,
       authConfigured: Boolean(firebaseCfg.apiKey),
       billing: {
         flutterwaveConfigured: flw.configured,
         flutterwaveEnvironment: flw.configured ? flw.environment : "simulated_sandbox",
         webhookConfigured: flw.webhookConfigured
       },
+      googlePay: {
+        enabled: gpay.enabled,
+        status: state.providerConfig.googlePayMerchantStatus,
+        reason: gpay.reason
+      },
+      storage: defaultBillingRepo.getStatus(),
       models: {
         fast: "gemini-3.5-flash-lite",
         deep: "gemini-helium"
       }
+    });
+  });
+  app.get("/api/docs", (_req, res) => {
+    res.json({
+      name: "Meridian BMS REST API",
+      version: "2.0.0",
+      authentication: "Bearer Firebase ID Token (verified email required for protected endpoints)",
+      errorFormat: { error: "string", requiredPlan: "optional string", feature: "optional string" },
+      rateLimits: {
+        globalApi: "180 requests / minute / IP",
+        checkout: "30 requests / minute / IP",
+        webhooks: "120 requests / minute / IP",
+        supportRequests: "20 requests / minute / IP"
+      },
+      endpoints: [
+        { method: "GET", path: "/api/health", auth: "public", description: "Service, storage, AI provider, and payment readiness check." },
+        { method: "GET", path: "/api/docs", auth: "public", description: "Structured API documentation." },
+        { method: "GET", path: "/api/billing/catalog", auth: "public", description: "Subscription plans, feature matrix, add-ons, credit packs, and payment readiness." },
+        { method: "GET", path: "/api/billing/subscription/:orgId", auth: "org_member", description: "Subscription status, quotas, AI credit balance, feature access, invoices, and payments." },
+        { method: "POST", path: "/api/billing/organizations/init-trial", auth: "org_admin", description: "Initialize 14-day Free Trial with no payment card required." },
+        { method: "POST", path: "/api/billing/quote", auth: "org_member", description: "Server-side pricing quote with coupon, tax, and upgrade proration." },
+        { method: "POST", path: "/api/billing/checkout/initiate", auth: "org_admin", description: "Initiate Flutterwave checkout for plan upgrades or AI credit packs." },
+        { method: "POST", path: "/api/billing/payments/verify", auth: "org_admin", description: "Verify payment server-side and atomically activate entitlement." },
+        { method: "POST", path: "/api/billing/webhooks/flutterwave", auth: "verif-hash", description: "Signature-verified, idempotent Flutterwave webhook receiver." },
+        { method: "POST", path: "/api/billing/subscription/downgrade", auth: "org_admin", description: "Schedule end-of-period or immediate plan downgrade." },
+        { method: "POST", path: "/api/billing/subscription/cancel", auth: "org_admin", description: "Cancel auto-renewal immediately or at period end while preserving records." },
+        { method: "PUT", path: "/api/billing/profile", auth: "org_admin", description: "Update billing profile and preferred currency." },
+        { method: "POST", path: "/api/billing/alerts", auth: "org_admin", description: "Create subscription-gated operational alert rule." },
+        { method: "GET", path: "/api/billing/support-requests/:orgId", auth: "org_member", description: "List organization support, add-on, export, and deletion requests." },
+        { method: "POST", path: "/api/billing/support-requests", auth: "org_member", description: "Submit support, add-on inquiry, enterprise quote, data export, or account deletion request." },
+        { method: "GET", path: "/api/ai/providers", auth: "verified_user", description: "Live AI provider configuration status and specialist registry." },
+        { method: "POST", path: "/api/ai/analyze", auth: "org_member", description: "Entitlement-checked, credit-metered AI analysis with deterministic analytics & confidence scoring." },
+        { method: "GET", path: "/api/ai/org-config/:orgId", auth: "org_member", description: "Read organization AI governance settings." },
+        { method: "PUT", path: "/api/ai/org-config/:orgId", auth: "org_admin (Enterprise)", description: "Save organization custom AI instructions and preferred provider." },
+        { method: "GET", path: "/api/admin/saas/overview", auth: "platform_admin", description: "Commercial SaaS analytics, subscriptions, webhooks, backups, and audit logs." },
+        { method: "GET", path: "/api/admin/saas/health", auth: "platform_admin", description: "Detailed storage backend, AI providers, and payment readiness diagnostics." },
+        { method: "GET", path: "/api/admin/saas/backups", auth: "platform_admin", description: "List SHA-256 checksummed billing state backups." },
+        { method: "POST", path: "/api/admin/saas/backups", auth: "platform_admin", description: "Create an immediate SHA-256 checksummed billing backup." },
+        { method: "POST", path: "/api/admin/saas/backups/restore", auth: "platform_admin", description: "Verify checksum and restore a recorded billing backup." },
+        { method: "GET", path: "/api/admin/saas/support-requests", auth: "platform_admin", description: "View cross-tenant support and data rights queue." },
+        { method: "PATCH", path: "/api/admin/saas/support-requests/:id", auth: "platform_admin", description: "Update status of a support or data rights request." }
+      ]
     });
   });
   app.use("/api", createBillingRouter(verifyFirebaseIdToken, firebaseCfg));
@@ -2777,23 +3771,7 @@ async function startServer() {
       return;
     }
     res.json({
-      providers: [
-        {
-          id: "gemini",
-          label: "Gemini Business Intelligence",
-          models: [
-            { id: "fast", model: "gemini-3.5-flash-lite", label: "Fast Analyst" },
-            { id: "deep", model: "gemini-helium", label: "Deep Reasoning (Low Thinking)" }
-          ],
-          configured: Boolean(process.env.GEMINI_API_KEY)
-        },
-        {
-          id: "openai_compatible",
-          label: "OpenAI-Compatible Adapter",
-          models: [],
-          configured: false
-        }
-      ],
+      providers: getConfiguredProviders(),
       specialists: Object.values(SPECIALISTS)
     });
   });
@@ -2812,15 +3790,25 @@ async function startServer() {
     const idToken = authHeader.slice(7).trim();
     const orgId = parsed.data.orgId || (typeof parsed.data.companyContext.organizationId === "string" ? String(parsed.data.companyContext.organizationId) : void 0);
     let metering;
+    let deductedFromMonthly = 0;
+    let deductedFromAddon = 0;
+    let orgCustomInstructions;
     if (orgId) {
-      const gate = await enforceAndMeterAiRequest({
-        orgId,
-        user,
-        idToken,
-        cfg: firebaseCfg,
-        specialist: parsed.data.specialist,
-        mode: parsed.data.mode
-      });
+      let gate;
+      try {
+        gate = await enforceAndMeterAiRequest({
+          orgId,
+          user,
+          idToken,
+          cfg: firebaseCfg,
+          specialist: parsed.data.specialist,
+          mode: parsed.data.mode
+        });
+      } catch (gateErr) {
+        console.error("AI entitlement check error:", gateErr instanceof Error ? gateErr.message : String(gateErr));
+        res.status(500).json({ error: "Unable to validate subscription entitlement right now." });
+        return;
+      }
       if (!gate.allowed) {
         res.status(gate.status).json({
           error: gate.error,
@@ -2829,6 +3817,44 @@ async function startServer() {
         });
         return;
       }
+      const state = loadSaasState();
+      const sub = state.subscriptions[orgId] || null;
+      const plan = sub ? state.plans.find((p) => p.id === sub.planId) || null : null;
+      if (parsed.data.provider !== "gemini" && !isPlatformAdminUser(user)) {
+        const providerAccess = evaluateFeatureAccess({
+          subscription: sub,
+          plan,
+          feature: "custom_ai_providers"
+        });
+        if (!providerAccess.allowed) {
+          refundAiCreditsForFailure({
+            orgId,
+            user,
+            deductedFromMonthly: gate.deductedFromMonthly,
+            deductedFromAddon: gate.deductedFromAddon,
+            reason: "Provider requires higher subscription tier"
+          });
+          res.status(403).json({
+            error: providerAccess.reason,
+            requiredPlan: providerAccess.requiredPlan,
+            feature: "custom_ai_providers"
+          });
+          return;
+        }
+      }
+      const customInstrAccess = evaluateFeatureAccess({
+        subscription: sub,
+        plan,
+        feature: "org_ai_instructions"
+      });
+      if (customInstrAccess.allowed || isPlatformAdminUser(user)) {
+        const cfg = state.orgAiConfigs[orgId];
+        if (cfg?.customInstructions) {
+          orgCustomInstructions = cfg.customInstructions;
+        }
+      }
+      deductedFromMonthly = gate.deductedFromMonthly;
+      deductedFromAddon = gate.deductedFromAddon;
       metering = {
         creditCost: gate.creditCost,
         creditsRemaining: gate.creditsRemaining,
@@ -2843,18 +3869,49 @@ async function startServer() {
         history: parsed.data.history,
         provider: parsed.data.provider,
         specialist: parsed.data.specialist,
-        mode: parsed.data.mode
+        mode: parsed.data.mode,
+        orgCustomInstructions
       });
       res.json({
         ...result,
         ...metering ? { metering } : {}
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : "AI analysis failed.";
-      console.error(`AI analyze error (${parsed.data.mode}/${parsed.data.specialist}):`, message);
-      const status = message.includes("PERMISSION_DENIED") || message.includes("API_KEY_INVALID") ? 403 : message.includes("RESOURCE_EXHAUSTED") || message.includes("429") ? 429 : 500;
+      if (orgId && (deductedFromMonthly > 0 || deductedFromAddon > 0)) {
+        try {
+          refundAiCreditsForFailure({
+            orgId,
+            user,
+            deductedFromMonthly,
+            deductedFromAddon,
+            reason: err instanceof Error ? err.message : "AI analysis failed"
+          });
+        } catch (refundErr) {
+          console.error("Failed to refund AI credits after error:", refundErr instanceof Error ? refundErr.message : String(refundErr));
+        }
+      }
+      const message = sanitizePublicError(err, "AI analysis failed.");
+      console.error(`AI analyze error (${parsed.data.provider}/${parsed.data.mode}/${parsed.data.specialist}):`, message);
+      const status = message.includes("PERMISSION_DENIED") || message.includes("API_KEY_INVALID") ? 403 : message.includes("RESOURCE_EXHAUSTED") || message.includes("429") ? 429 : message.includes("not configured") ? 503 : 500;
       res.status(status).json({ error: message });
     }
+  });
+  app.use((err, req, res, next) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const isJsonSyntaxError = err instanceof SyntaxError && "status" in err && Number(err.status) === 400;
+    if (isJsonSyntaxError) {
+      res.status(400).json({ error: "Invalid JSON request payload." });
+      return;
+    }
+    console.error("Unhandled server error:", req.method, req.originalUrl, err instanceof Error ? err.message : String(err));
+    if (req.originalUrl.startsWith("/api")) {
+      res.status(500).json({ error: "An unexpected server error occurred. Please try again." });
+      return;
+    }
+    next(err);
   });
   if (!isProduction) {
     const { createServer: createViteServer } = await import("vite");

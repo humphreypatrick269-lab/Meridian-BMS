@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "plans": [
     {
       "id": "trial",
@@ -540,5 +540,9 @@
   "coupons": [],
   "alertRules": [],
   "refunds": [],
-  "auditLogs": []
+  "auditLogs": [],
+  "orgAiConfigs": {},
+  "supportRequests": [],
+  "backupsMeta": [],
+  "lastMigratedAt": "2026-12-31T11:04:37.204Z"
 }

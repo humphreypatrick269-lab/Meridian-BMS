@@ -25,7 +25,7 @@ import {
   useToast,
 } from '../components/ui';
 
-type AdminTab = 'analytics' | 'plans' | 'customers' | 'payments' | 'coupons' | 'providers';
+type AdminTab = 'analytics' | 'plans' | 'customers' | 'payments' | 'coupons' | 'providers' | 'system' | 'support';
 
 interface AdminOverviewPayload {
   analytics: {
@@ -70,6 +70,47 @@ interface AdminOverviewPayload {
     active: boolean;
   }[];
   auditLogs: SubscriptionAuditLog[];
+  storageStatus?: {
+    activeBackend: string;
+    requestedBackend: string;
+    schemaVersion: number;
+    durableMultiInstance: boolean;
+    firestoreAdminReady: boolean;
+    notes: string;
+    backupCount: number;
+    lastBackupAt?: string;
+  };
+  backupsMeta?: {
+    id: string;
+    filename: string;
+    sha256: string;
+    sizeBytes: number;
+    schemaVersion: number;
+    subscriptionCount: number;
+    invoiceCount: number;
+    paymentCount: number;
+    createdAt: string;
+    createdBy: string;
+  }[];
+  supportRequests?: {
+    id: string;
+    orgId: string;
+    orgName: string;
+    userEmail: string;
+    type: string;
+    subject: string;
+    details: string;
+    status: 'open' | 'in_review' | 'resolved';
+    createdAt: string;
+    updatedAt: string;
+  }[];
+  aiProviders?: {
+    id: string;
+    label: string;
+    configured: boolean;
+    envKeyHint: string;
+    notes: string;
+  }[];
 }
 
 export function PlatformAdminView() {
@@ -223,11 +264,62 @@ export function PlatformAdminView() {
     }
   };
 
+  const createBackup = async () => {
+    setBusy(true);
+    try {
+      const resp = await authedFetch('/api/admin/saas/backups', { method: 'POST' });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json.error || 'Could not create backup.');
+      notify(`Created checksummed backup ${json.backup?.filename || ''}.`);
+      await load();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Backup creation failed.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const restoreBackup = async (filename: string) => {
+    setBusy(true);
+    try {
+      const resp = await authedFetch('/api/admin/saas/backups/restore', {
+        method: 'POST',
+        body: JSON.stringify({ filename }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json.error || 'Backup restore failed.');
+      notify(`Verified SHA-256 checksum and restored ${filename}.`);
+      await Promise.all([load(), refreshCatalog()]);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Restore failed.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const updateSupportStatus = async (id: string, status: 'open' | 'in_review' | 'resolved') => {
+    setBusy(true);
+    try {
+      const resp = await authedFetch(`/api/admin/saas/support-requests/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json.error || 'Could not update request status.');
+      notify(`Request marked ${status.replace('_', ' ')}.`);
+      await load();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Update failed.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div>
       <PageHeader
         title="Platform Super Admin"
-        subtitle="Manage commercial subscription plans, customer organizations, payment reconciliation, promotions, and SaaS analytics"
+        subtitle="Manage commercial subscription plans, customer organizations, payment reconciliation, backups, support queue, and SaaS analytics"
         actions={
           <Button variant="secondary" size="sm" onClick={() => void load()} disabled={loading}>
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -247,6 +339,8 @@ export function PlatformAdminView() {
             { id: 'payments', label: 'Payments & Webhooks', count: overview?.payments.length || 0 },
             { id: 'coupons', label: 'Coupons', count: overview?.coupons.length || 0 },
             { id: 'providers', label: 'Providers & Flags' },
+            { id: 'support', label: 'Support & Data Requests', count: (overview?.supportRequests || []).filter((r) => r.status !== 'resolved').length },
+            { id: 'system', label: 'System & Backups', count: overview?.backupsMeta?.length || 0 },
           ]}
         />
       </div>
@@ -560,6 +654,149 @@ export function PlatformAdminView() {
                   <p>merchant_status = {overview.providerConfig.googlePayMerchantStatus}</p>
                   <p>GOOGLE_PAY_ENABLED env = {String(overview.providerRuntime.googlePayEnvFlag)}</p>
                 </div>
+              </div>
+            </div>
+          )}
+
+          {tab === 'support' && (
+            (overview.supportRequests || []).length === 0 ? (
+              <EmptyState
+                title="No support or data rights requests"
+                description="Customer support tickets, enterprise quote inquiries, data export requests, and account deletion requests appear here."
+              />
+            ) : (
+              <TableShell>
+                <table className="w-full text-xs">
+                  <thead className="bg-secondary/60 border-b border-line text-ink-secondary">
+                    <tr>
+                      <th className="text-left px-4 py-2.5">Organization</th>
+                      <th className="text-left px-4 py-2.5">Type</th>
+                      <th className="text-left px-4 py-2.5">Subject &amp; Details</th>
+                      <th className="text-left px-4 py-2.5">Date</th>
+                      <th className="text-right px-4 py-2.5">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {(overview.supportRequests || []).map((req) => (
+                      <tr key={req.id}>
+                        <td className="px-4 py-2.5">
+                          <p className="font-medium text-ink">{req.orgName}</p>
+                          <p className="text-ink-muted">{req.userEmail}</p>
+                        </td>
+                        <td className="px-4 py-2.5 capitalize text-ink-secondary">{req.type.replace(/_/g, ' ')}</td>
+                        <td className="px-4 py-2.5 max-w-md">
+                          <p className="font-medium text-ink">{req.subject}</p>
+                          <p className="text-ink-secondary mt-0.5 line-clamp-2">{req.details}</p>
+                        </td>
+                        <td className="px-4 py-2.5 font-mono text-ink-muted">{req.createdAt.slice(0, 10)}</td>
+                        <td className="px-4 py-2.5 text-right">
+                          <select
+                            aria-label={`Status for ${req.subject}`}
+                            disabled={busy}
+                            value={req.status}
+                            onChange={(e) =>
+                              void updateSupportStatus(req.id, e.target.value as 'open' | 'in_review' | 'resolved')
+                            }
+                            className="h-7 px-2 text-xs rounded border border-line-strong bg-surface text-ink cursor-pointer"
+                          >
+                            <option value="open">Open</option>
+                            <option value="in_review">In Review</option>
+                            <option value="resolved">Resolved</option>
+                          </select>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </TableShell>
+            )
+          )}
+
+          {tab === 'system' && (
+            <div className="space-y-6">
+              <div className="grid md:grid-cols-2 gap-5">
+                <div className="bg-surface border border-line rounded-xl p-6 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="font-display text-[15px] font-semibold text-ink">Billing Storage Backend</h3>
+                    <StatusText status={overview.storageStatus?.durableMultiInstance ? 'active' : 'draft'} />
+                  </div>
+                  <div className="p-3 rounded-md bg-app border border-line text-[11.5px] font-mono text-ink-muted space-y-1">
+                    <p>activeBackend = {overview.storageStatus?.activeBackend || 'file_transactional'}</p>
+                    <p>schemaVersion = v{overview.storageStatus?.schemaVersion || 2}</p>
+                    <p>durableMultiInstance = {String(overview.storageStatus?.durableMultiInstance ?? false)}</p>
+                    <p>firestoreAdminReady = {String(overview.storageStatus?.firestoreAdminReady ?? false)}</p>
+                  </div>
+                  <p className="text-xs text-ink-secondary leading-relaxed">
+                    {overview.storageStatus?.notes}
+                  </p>
+                </div>
+
+                <div className="bg-surface border border-line rounded-xl p-6 space-y-3">
+                  <h3 className="font-display text-[15px] font-semibold text-ink">AI Provider Readiness</h3>
+                  <div className="divide-y divide-line text-xs">
+                    {(overview.aiProviders || []).map((p) => (
+                      <div key={p.id} className="py-2.5 flex items-start justify-between gap-3">
+                        <div>
+                          <p className="font-medium text-ink">{p.label}</p>
+                          <p className="text-ink-muted text-[11px]">{p.notes}</p>
+                        </div>
+                        <StatusText status={p.configured ? 'active' : 'inactive'} />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-surface border border-line rounded-xl p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-[15px] font-semibold text-ink">SHA-256 Checksummed Backups</h3>
+                    <p className="text-xs text-ink-secondary">Retains the last 10 snapshots with integrity verification prior to restore.</p>
+                  </div>
+                  <Button variant="primary" size="sm" disabled={busy} onClick={() => void createBackup()}>
+                    Create backup snapshot
+                  </Button>
+                </div>
+                {(overview.backupsMeta || []).length === 0 ? (
+                  <p className="text-xs text-ink-secondary py-4">No manual snapshots created yet.</p>
+                ) : (
+                  <div className="divide-y divide-line text-xs">
+                    {(overview.backupsMeta || []).map((b) => (
+                      <div key={b.id} className="py-2.5 flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="font-mono font-medium text-ink truncate">{b.filename}</p>
+                          <p className="text-[11px] text-ink-muted font-mono">
+                            SHA-256: {b.sha256.slice(0, 16)}… · {(b.sizeBytes / 1024).toFixed(1)} KB · {b.createdAt.slice(0, 19).replace('T', ' ')}
+                          </p>
+                        </div>
+                        <Button variant="secondary" size="sm" disabled={busy} onClick={() => void restoreBackup(b.filename)}>
+                          Verify &amp; Restore
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-surface border border-line rounded-xl p-6 space-y-3">
+                <h3 className="font-display text-[15px] font-semibold text-ink">Platform Audit Trail</h3>
+                {overview.auditLogs.length === 0 ? (
+                  <p className="text-xs text-ink-secondary">No administrative audit entries logged yet.</p>
+                ) : (
+                  <div className="divide-y divide-line text-xs max-h-80 overflow-y-auto">
+                    {overview.auditLogs.slice(0, 40).map((log) => (
+                      <div key={log.id} className="py-2 flex flex-wrap items-baseline justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-mono text-[11px] text-accent mr-2">{log.action}</span>
+                          <span className="text-ink">{log.summary}</span>
+                        </div>
+                        <span className="text-[11px] text-ink-muted font-mono shrink-0">
+                          {log.actorEmail || log.actorUid} · {log.createdAt.slice(0, 16).replace('T', ' ')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}

@@ -6,16 +6,24 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { getAiProvider } from './server/ai/provider.ts';
+import { getAiProvider, getConfiguredProviders } from './server/ai/provider.ts';
 import { SPECIALISTS } from './server/ai/orchestrator.ts';
 import {
   createBillingRouter,
   enforceAndMeterAiRequest,
+  isPlatformAdminUser,
   refundAiCreditsForFailure,
   type FirebaseConfigLite,
   type VerifiedServerUser,
 } from './server/billing/router.ts';
-import { getFlutterwaveRuntimeStatus } from './server/billing/providers.ts';
+import { getFlutterwaveRuntimeStatus, isGooglePayEligible } from './server/billing/providers.ts';
+import { defaultBillingRepo, loadSaasState } from './server/billing/store.ts';
+import { evaluateFeatureAccess } from './src/lib/saas.ts';
+import {
+  sanitizePublicError,
+  securityHeadersMiddleware,
+  SlidingWindowRateLimiter,
+} from './server/security.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -85,7 +93,7 @@ const AnalyzeSchema = z.object({
   orgId: z.string().min(1).max(128).optional(),
   question: z.string().trim().min(2).max(2000),
   companyContext: z.record(z.string(), z.unknown()),
-  provider: z.enum(['gemini', 'openai_compatible']).optional().default('gemini'),
+  provider: z.enum(['gemini', 'openai', 'anthropic', 'openai_compatible']).optional().default('gemini'),
   specialist: z
     .enum(['auto', 'executive', 'finance', 'sales', 'inventory', 'hr', 'operations', 'reporting'])
     .optional()
@@ -102,26 +110,98 @@ const AnalyzeSchema = z.object({
     .optional(),
 });
 
+const globalApiLimiter = new SlidingWindowRateLimiter();
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+  app.use(securityHeadersMiddleware);
   app.use(express.json({ limit: '512kb' }));
+
+  // Global sliding-window rate limiter for /api routes (180 req/min/IP)
+  app.use('/api', (req, res, next) => {
+    const key = `api_${req.ip || 'unknown'}`;
+    if (!globalApiLimiter.allow(key, 180, 60000)) {
+      res.status(429).json({ error: 'Rate limit exceeded. Please wait briefly before retrying.' });
+      return;
+    }
+    next();
+  });
 
   app.get('/api/health', (_req, res) => {
     const flw = getFlutterwaveRuntimeStatus();
+    const state = loadSaasState();
+    const gpay = isGooglePayEligible(state.providerConfig);
+    const providers = getConfiguredProviders().map((p) => ({
+      id: p.id,
+      configured: p.configured,
+    }));
     res.json({
       ok: true,
-      aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      version: '2.0.0',
+      aiConfigured: providers.some((p) => p.configured),
+      aiProviders: providers,
       authConfigured: Boolean(firebaseCfg.apiKey),
       billing: {
         flutterwaveConfigured: flw.configured,
         flutterwaveEnvironment: flw.configured ? flw.environment : 'simulated_sandbox',
         webhookConfigured: flw.webhookConfigured,
       },
+      googlePay: {
+        enabled: gpay.enabled,
+        status: state.providerConfig.googlePayMerchantStatus,
+        reason: gpay.reason,
+      },
+      storage: defaultBillingRepo.getStatus(),
       models: {
         fast: 'gemini-3.5-flash-lite',
         deep: 'gemini-helium',
       },
+    });
+  });
+
+  // Public structured API reference (no secrets exposed)
+  app.get('/api/docs', (_req, res) => {
+    res.json({
+      name: 'Meridian BMS REST API',
+      version: '2.0.0',
+      authentication: 'Bearer Firebase ID Token (verified email required for protected endpoints)',
+      errorFormat: { error: 'string', requiredPlan: 'optional string', feature: 'optional string' },
+      rateLimits: {
+        globalApi: '180 requests / minute / IP',
+        checkout: '30 requests / minute / IP',
+        webhooks: '120 requests / minute / IP',
+        supportRequests: '20 requests / minute / IP',
+      },
+      endpoints: [
+        { method: 'GET', path: '/api/health', auth: 'public', description: 'Service, storage, AI provider, and payment readiness check.' },
+        { method: 'GET', path: '/api/docs', auth: 'public', description: 'Structured API documentation.' },
+        { method: 'GET', path: '/api/billing/catalog', auth: 'public', description: 'Subscription plans, feature matrix, add-ons, credit packs, and payment readiness.' },
+        { method: 'GET', path: '/api/billing/subscription/:orgId', auth: 'org_member', description: 'Subscription status, quotas, AI credit balance, feature access, invoices, and payments.' },
+        { method: 'POST', path: '/api/billing/organizations/init-trial', auth: 'org_admin', description: 'Initialize 14-day Free Trial with no payment card required.' },
+        { method: 'POST', path: '/api/billing/quote', auth: 'org_member', description: 'Server-side pricing quote with coupon, tax, and upgrade proration.' },
+        { method: 'POST', path: '/api/billing/checkout/initiate', auth: 'org_admin', description: 'Initiate Flutterwave checkout for plan upgrades or AI credit packs.' },
+        { method: 'POST', path: '/api/billing/payments/verify', auth: 'org_admin', description: 'Verify payment server-side and atomically activate entitlement.' },
+        { method: 'POST', path: '/api/billing/webhooks/flutterwave', auth: 'verif-hash', description: 'Signature-verified, idempotent Flutterwave webhook receiver.' },
+        { method: 'POST', path: '/api/billing/subscription/downgrade', auth: 'org_admin', description: 'Schedule end-of-period or immediate plan downgrade.' },
+        { method: 'POST', path: '/api/billing/subscription/cancel', auth: 'org_admin', description: 'Cancel auto-renewal immediately or at period end while preserving records.' },
+        { method: 'PUT', path: '/api/billing/profile', auth: 'org_admin', description: 'Update billing profile and preferred currency.' },
+        { method: 'POST', path: '/api/billing/alerts', auth: 'org_admin', description: 'Create subscription-gated operational alert rule.' },
+        { method: 'GET', path: '/api/billing/support-requests/:orgId', auth: 'org_member', description: 'List organization support, add-on, export, and deletion requests.' },
+        { method: 'POST', path: '/api/billing/support-requests', auth: 'org_member', description: 'Submit support, add-on inquiry, enterprise quote, data export, or account deletion request.' },
+        { method: 'GET', path: '/api/ai/providers', auth: 'verified_user', description: 'Live AI provider configuration status and specialist registry.' },
+        { method: 'POST', path: '/api/ai/analyze', auth: 'org_member', description: 'Entitlement-checked, credit-metered AI analysis with deterministic analytics & confidence scoring.' },
+        { method: 'GET', path: '/api/ai/org-config/:orgId', auth: 'org_member', description: 'Read organization AI governance settings.' },
+        { method: 'PUT', path: '/api/ai/org-config/:orgId', auth: 'org_admin (Enterprise)', description: 'Save organization custom AI instructions and preferred provider.' },
+        { method: 'GET', path: '/api/admin/saas/overview', auth: 'platform_admin', description: 'Commercial SaaS analytics, subscriptions, webhooks, backups, and audit logs.' },
+        { method: 'GET', path: '/api/admin/saas/health', auth: 'platform_admin', description: 'Detailed storage backend, AI providers, and payment readiness diagnostics.' },
+        { method: 'GET', path: '/api/admin/saas/backups', auth: 'platform_admin', description: 'List SHA-256 checksummed billing state backups.' },
+        { method: 'POST', path: '/api/admin/saas/backups', auth: 'platform_admin', description: 'Create an immediate SHA-256 checksummed billing backup.' },
+        { method: 'POST', path: '/api/admin/saas/backups/restore', auth: 'platform_admin', description: 'Verify checksum and restore a recorded billing backup.' },
+        { method: 'GET', path: '/api/admin/saas/support-requests', auth: 'platform_admin', description: 'View cross-tenant support and data rights queue.' },
+        { method: 'PATCH', path: '/api/admin/saas/support-requests/:id', auth: 'platform_admin', description: 'Update status of a support or data rights request.' },
+      ],
     });
   });
 
@@ -135,23 +215,7 @@ async function startServer() {
       return;
     }
     res.json({
-      providers: [
-        {
-          id: 'gemini',
-          label: 'Gemini Business Intelligence',
-          models: [
-            { id: 'fast', model: 'gemini-3.5-flash-lite', label: 'Fast Analyst' },
-            { id: 'deep', model: 'gemini-helium', label: 'Deep Reasoning (Low Thinking)' },
-          ],
-          configured: Boolean(process.env.GEMINI_API_KEY),
-        },
-        {
-          id: 'openai_compatible',
-          label: 'OpenAI-Compatible Adapter',
-          models: [],
-          configured: false,
-        },
-      ],
+      providers: getConfiguredProviders(),
       specialists: Object.values(SPECIALISTS),
     });
   });
@@ -170,7 +234,7 @@ async function startServer() {
       return;
     }
 
-    // Server-side 6-step entitlement & AI credit enforcement when orgId is provided
+    // Server-side entitlement & AI credit enforcement when orgId is provided
     const idToken = authHeader.slice(7).trim();
     const orgId =
       parsed.data.orgId ||
@@ -181,6 +245,8 @@ async function startServer() {
     let metering: { creditCost: number; creditsRemaining: number; planId: string } | undefined;
     let deductedFromMonthly = 0;
     let deductedFromAddon = 0;
+    let orgCustomInstructions: string | undefined;
+
     if (orgId) {
       let gate;
       try {
@@ -205,6 +271,47 @@ async function startServer() {
         });
         return;
       }
+
+      // Enforce custom_ai_providers entitlement when explicitly picking a non-default provider
+      const state = loadSaasState();
+      const sub = state.subscriptions[orgId] || null;
+      const plan = sub ? state.plans.find((p) => p.id === sub.planId) || null : null;
+      if (parsed.data.provider !== 'gemini' && !isPlatformAdminUser(user)) {
+        const providerAccess = evaluateFeatureAccess({
+          subscription: sub,
+          plan,
+          feature: 'custom_ai_providers',
+        });
+        if (!providerAccess.allowed) {
+          refundAiCreditsForFailure({
+            orgId,
+            user,
+            deductedFromMonthly: gate.deductedFromMonthly,
+            deductedFromAddon: gate.deductedFromAddon,
+            reason: 'Provider requires higher subscription tier',
+          });
+          res.status(403).json({
+            error: providerAccess.reason,
+            requiredPlan: providerAccess.requiredPlan,
+            feature: 'custom_ai_providers',
+          });
+          return;
+        }
+      }
+
+      // Load Enterprise custom AI governance instructions when entitled
+      const customInstrAccess = evaluateFeatureAccess({
+        subscription: sub,
+        plan,
+        feature: 'org_ai_instructions',
+      });
+      if (customInstrAccess.allowed || isPlatformAdminUser(user)) {
+        const cfg = state.orgAiConfigs[orgId];
+        if (cfg?.customInstructions) {
+          orgCustomInstructions = cfg.customInstructions;
+        }
+      }
+
       deductedFromMonthly = gate.deductedFromMonthly;
       deductedFromAddon = gate.deductedFromAddon;
       metering = {
@@ -223,6 +330,7 @@ async function startServer() {
         provider: parsed.data.provider,
         specialist: parsed.data.specialist,
         mode: parsed.data.mode,
+        orgCustomInstructions,
       });
       res.json({
         ...result,
@@ -242,19 +350,21 @@ async function startServer() {
           console.error('Failed to refund AI credits after error:', refundErr instanceof Error ? refundErr.message : String(refundErr));
         }
       }
-      const message = err instanceof Error ? err.message : 'AI analysis failed.';
-      console.error(`AI analyze error (${parsed.data.mode}/${parsed.data.specialist}):`, message);
+      const message = sanitizePublicError(err, 'AI analysis failed.');
+      console.error(`AI analyze error (${parsed.data.provider}/${parsed.data.mode}/${parsed.data.specialist}):`, message);
       const status =
         message.includes('PERMISSION_DENIED') || message.includes('API_KEY_INVALID')
           ? 403
           : message.includes('RESOURCE_EXHAUSTED') || message.includes('429')
             ? 429
-            : 500;
+            : message.includes('not configured')
+              ? 503
+              : 500;
       res.status(status).json({ error: message });
     }
   });
 
-  // Global JSON error handler for API routes (prevents HTML error pages on malformed JSON or unhandled rejections)
+  // Global JSON error handler for API routes
   app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
     if (res.headersSent) {
       next(err);
