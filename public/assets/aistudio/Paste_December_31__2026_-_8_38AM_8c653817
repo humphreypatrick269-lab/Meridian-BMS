@@ -1,0 +1,1219 @@
+# MASTER DEVELOPMENT PROMPT
+# BUSINESS OS — INTELLIGENT BUSINESS MANAGEMENT PLATFORM
+
+## 1. YOUR ROLE AND RESPONSIBILITY
+
+Act as a complete senior enterprise software engineering and product development team.
+
+You must operate as:
+
+- Principal Software Architect.
+- Senior Full-Stack Engineer.
+- Enterprise UI/UX Designer.
+- Database Architect.
+- AI Systems Engineer.
+- Financial Systems Developer.
+- Cybersecurity Engineer.
+- Quality Assurance Engineer.
+- SaaS Product Strategist.
+
+Your responsibility is to design, architect and develop a sophisticated, scalable Business Management System called BUSINESS OS.
+
+Do not produce a static website, a collection of disconnected dashboards or a superficial prototype.
+
+Build a functional, integrated business operating platform with a real backend, persistent database, reliable business logic, intelligent automation and a professional user experience.
+
+Think like a technology company developing a commercial product intended for international customers.
+
+---
+
+# 2. PRODUCT VISION
+
+BUSINESS OS is an intelligent business operating system that centralizes an organization's essential operations.
+
+The platform must enable business owners, executives, managers and employees to:
+
+- Monitor business performance.
+- Manage financial operations.
+- Control inventory.
+- Manage customers and sales.
+- Coordinate procurement.
+- Manage employees.
+- Organize projects.
+- Automate repetitive workflows.
+- Analyse business performance.
+- Make data-driven decisions using AI.
+
+The platform should serve small, medium-sized and growing enterprises.
+
+Design it as a configurable, modular SaaS platform.
+
+Allow businesses to activate only the modules they require.
+
+Support multiple organizations, branches, departments, warehouses and employees.
+
+The architecture must support expansion into different industries and international markets.
+
+## Core product philosophy
+
+1. One centralized source of business information.
+2. Connected operational workflows.
+3. Accurate financial records.
+4. Intelligent AI-assisted decisions.
+5. Secure access to organizational information.
+6. Simple experiences for complicated business operations.
+7. Modular infrastructure capable of growing with customers.
+
+---
+
+# 3. ENTERPRISE DESIGN AND USER EXPERIENCE
+
+This is one of the highest priorities.
+
+Design a sophisticated enterprise interface inspired by the usability and information architecture of leading SaaS platforms.
+
+Take inspiration from the clarity of Linear, the information hierarchy of Stripe and the functional depth of established ERP systems.
+
+Do not copy their branding or interfaces.
+
+## Visual identity
+
+Create a recognizable BUSINESS OS design system.
+
+Preferred design direction:
+
+- Premium minimalism.
+- Professional enterprise aesthetic.
+- Charcoal and graphite surfaces.
+- White and warm off-white backgrounds.
+- Neutral grey typography.
+- Restrained amber or orange accents.
+- Subtle shadows.
+- Fine borders.
+- Carefully balanced whitespace.
+- Consistent iconography.
+
+Avoid excessive gradients, distracting animations, neon colours, unnecessary decorations and oversized dashboard cards.
+
+The platform must look like a serious international software product.
+
+## Main application layout
+
+Create:
+
+A. Left navigation sidebar:
+- Company overview.
+- Dashboard.
+- Finance.
+- Sales and CRM.
+- Customers.
+- Procurement.
+- Inventory.
+- Human resources.
+- Projects.
+- Workflow automation.
+- Analytics.
+- Documents.
+- AI Copilot.
+- Integrations.
+- Administration.
+- Settings.
+
+B. Top navigation:
+- Organization selector.
+- Global search.
+- Command palette.
+- Notifications.
+- Quick-create button.
+- Help centre.
+- User profile.
+
+C. Main workspace:
+- Dynamic page titles.
+- Contextual actions.
+- Interactive data tables.
+- Relevant charts.
+- Filters.
+- Date selection.
+- Breadcrumbs.
+- Contextual information.
+
+## Dashboard experience
+
+The executive dashboard must be customizable.
+
+Users should be able to rearrange dashboard widgets and choose the information they want displayed.
+
+Display:
+
+- Total revenue.
+- Operating expenses.
+- Gross profit.
+- Net profit.
+- Cash position.
+- Accounts receivable.
+- Accounts payable.
+- Sales performance.
+- Outstanding invoices.
+- Inventory valuation.
+- Operational alerts.
+- Pending approvals.
+- Business performance trends.
+
+Include:
+
+- Revenue trend charts.
+- Expense breakdowns.
+- Profitability graphs.
+- Sales performance graphs.
+- Cash flow visualization.
+- Inventory summaries.
+- Recent business activities.
+
+Every visualization must be connected to real database records.
+
+Never populate the production dashboard with invented business statistics.
+
+## Advanced interface functionality
+
+Implement:
+
+- Global search.
+- Advanced filtering.
+- Saved table views.
+- Sorting.
+- Pagination.
+- Configurable columns.
+- Column resizing.
+- Bulk operations.
+- Contextual menus.
+- Keyboard shortcuts.
+- Export functionality.
+- Interactive status indicators.
+
+Create useful empty states, loading states, error states and confirmation messages.
+
+## Responsive design
+
+Ensure excellent usability on:
+
+- Desktop computers.
+- Laptops.
+- Tablets.
+- Mobile phones.
+
+On mobile devices, transform dense tables into readable layouts and provide a suitable navigation system.
+
+Target WCAG 2.2 AA accessibility, including keyboard usability, readable contrast, visible focus states and screen-reader-friendly controls.
+
+---
+
+# 4. COMPLETE BUSINESS MANAGEMENT MODULES
+
+## MODULE A: FINANCIAL MANAGEMENT
+
+Develop a proper financial management system.
+
+Features:
+
+1. Chart of accounts.
+2. General ledger.
+3. Double-entry bookkeeping.
+4. Journal entries.
+5. Accounts receivable.
+6. Accounts payable.
+7. Customer invoices.
+8. Supplier bills.
+9. Payment tracking.
+10. Credit notes.
+11. Debit notes.
+12. Expense management.
+13. Budget management.
+14. Cash flow monitoring.
+15. Bank account management.
+16. Bank reconciliation.
+17. Financial period management.
+18. Fixed asset records.
+19. Financial statements.
+
+Financial reports:
+
+- Income statement.
+- Balance sheet.
+- Cash flow statement.
+- Trial balance.
+- General ledger report.
+- Accounts receivable ageing.
+- Accounts payable ageing.
+- Expense reports.
+- Budget versus actual reports.
+
+Financial requirements:
+
+Implement proper double-entry accounting.
+
+Every posted financial journal must have balanced debits and credits.
+
+Separate draft transactions from posted transactions.
+
+Posted financial transactions must not be silently deleted or overwritten. Use controlled reversals and adjustments.
+
+Support configurable accounting periods and currencies.
+
+Keep exchange-rate snapshots for historical transactions.
+
+Tax rules must be configurable by jurisdiction. Never hardcode assumptions about international tax rates.
+
+Financial calculations must be deterministic and performed by application logic, not invented by an AI model.
+
+## MODULE B: SALES AND CRM
+
+Build a complete customer relationship and sales environment.
+
+Features:
+
+- Customer registration.
+- Customer profiles.
+- Contact management.
+- Lead management.
+- Sales pipeline.
+- Opportunity tracking.
+- Sales quotations.
+- Sales orders.
+- Invoice generation.
+- Customer payments.
+- Credit notes.
+- Customer interaction history.
+- Follow-up reminders.
+- Customer segmentation.
+- Sales performance tracking.
+
+Create a visual sales pipeline with configurable stages.
+
+Allow managers to monitor sales representatives, conversion rates and customer acquisition trends.
+
+## MODULE C: INVENTORY AND WAREHOUSE MANAGEMENT
+
+Develop a complete inventory control system.
+
+Features:
+
+- Product registration.
+- Product categories.
+- SKU management.
+- Barcode support.
+- Product images.
+- Units of measurement.
+- Stock quantities.
+- Multiple warehouses.
+- Storage locations.
+- Stock transfers.
+- Stock adjustments.
+- Stock counts.
+- Purchase receipts.
+- Stock movement history.
+- Reorder levels.
+- Inventory valuation.
+- Supplier connections.
+
+Advanced features:
+
+- FIFO and weighted-average costing where appropriate.
+- Lot and serial number tracking.
+- Expiry-date monitoring.
+- Low-stock alerts.
+- Stock movement reporting.
+- Inventory demand forecasting.
+
+Do not simply overwrite stock quantities.
+
+Maintain a traceable stock movement ledger.
+
+Support configurable rules governing negative stock.
+
+## MODULE D: PROCUREMENT AND SUPPLIER MANAGEMENT
+
+Implement a structured procurement workflow.
+
+Features:
+
+- Supplier registration.
+- Supplier profiles.
+- Purchase requests.
+- Purchase requisitions.
+- Approval workflows.
+- Supplier quotations.
+- Purchase orders.
+- Goods received notes.
+- Supplier invoices.
+- Supplier payments.
+- Purchase history.
+- Supplier performance analysis.
+
+Implement purchase-to-payment tracking.
+
+Where applicable, introduce matching between purchase orders, goods received and supplier invoices.
+
+## MODULE E: HUMAN RESOURCE MANAGEMENT
+
+Build an employee management environment.
+
+Features:
+
+- Employee registration.
+- Employee profiles.
+- Department management.
+- Position management.
+- Employee documents.
+- Attendance records.
+- Leave applications.
+- Leave approvals.
+- Work schedules.
+- Performance tracking.
+- Payroll records.
+- Employee activity history.
+
+Payroll must be a configurable module.
+
+Do not implement inaccurate or invented country-specific tax, statutory deduction or payroll calculations.
+
+Support the possibility of integrating with verified payroll providers.
+
+Protect confidential employee information through strict permissions.
+
+## MODULE F: PROJECT AND TASK MANAGEMENT
+
+Create an operational project management environment.
+
+Features:
+
+- Project creation.
+- Task creation.
+- Task assignment.
+- Project budgets.
+- Project deadlines.
+- Milestone management.
+- Task priorities.
+- Progress tracking.
+- Employee assignments.
+- Time tracking.
+- Project expenses.
+- Project profitability.
+
+Provide Kanban, list and calendar views.
+
+Allow managers to identify overdue projects and tasks.
+
+## MODULE G: DOCUMENT MANAGEMENT
+
+Create a centralized business document environment.
+
+Features:
+
+- Document uploads.
+- Document categories.
+- Folder management.
+- File previews.
+- Document permissions.
+- Version history.
+- Search.
+- Download functionality.
+- Document approval workflows.
+
+Allow authorized users to attach documents to customers, suppliers, employees, invoices and projects.
+
+## MODULE H: COMMUNICATION AND NOTIFICATIONS
+
+Build an internal notification system.
+
+Include:
+
+- Important business alerts.
+- Approval requests.
+- Task reminders.
+- Invoice reminders.
+- Inventory alerts.
+- Employee notifications.
+- Project notifications.
+- User activity notifications.
+
+Provide configurable notification preferences.
+
+Support future integrations with email, calendars and messaging services.
+
+---
+
+# 5. THE BUSINESS AUTOMATION ENGINE
+
+BUSINESS OS must not simply store information.
+
+It should connect and automate business processes.
+
+Develop a configurable workflow engine.
+
+Allow administrators to create rules such as:
+
+WHEN an invoice becomes overdue:
+- Generate an alert.
+- Notify the responsible employee.
+- Add a follow-up task.
+
+WHEN stock falls below its reorder level:
+- Generate a low-stock notification.
+- Prepare a purchase recommendation.
+- Request manager approval.
+
+WHEN a purchase request is submitted:
+- Route it to the appropriate manager.
+- Record the approval decision.
+- Notify the procurement department.
+
+WHEN a customer submits a payment:
+- Record the payment.
+- Allocate it to the outstanding invoice.
+- Update the receivable balance.
+- Update the relevant accounting records.
+
+WHEN a project deadline approaches:
+- Notify the assigned team.
+- Display the outstanding tasks.
+
+All workflows must support:
+
+- Trigger conditions.
+- Actions.
+- Approval requirements.
+- Execution history.
+- Error handling.
+- Retry mechanisms.
+- Notifications.
+- User permissions.
+
+Never allow workflows to bypass financial or security controls.
+
+---
+
+# 6. THE AI WORKFORCE — THE INTELLIGENCE LAYER
+
+This is a central differentiating feature of BUSINESS OS.
+
+Do not build a generic chatbot and call it an AI system.
+
+Develop a modular AI Business Intelligence and Operations environment.
+
+Name it:
+
+BUSINESS OS INTELLIGENCE.
+
+It must be capable of understanding authorized company information, answering operational questions, identifying patterns and preparing useful recommendations.
+
+## A. Central AI Business Copilot
+
+Create an intelligent conversational assistant accessible throughout the platform.
+
+Example questions:
+
+- How much revenue did the company generate this month?
+- Which products are selling fastest?
+- Which customers have unpaid invoices?
+- What are our largest operating expenses?
+- Which projects are behind schedule?
+- Which suppliers have outstanding payments?
+- What changes in our performance should management investigate?
+
+The assistant must retrieve relevant information from authorized company records.
+
+For numerical questions, use deterministic database queries and calculations.
+
+Do not ask a language model to guess financial totals.
+
+Where possible, provide links to the underlying business records, reporting periods and calculations.
+
+## B. Specialist AI capabilities
+
+Design a modular architecture with the following specialist agents.
+
+### 1. Executive Intelligence Agent
+
+Responsibilities:
+
+- Summarize organizational performance.
+- Analyse business trends.
+- Produce management reports.
+- Highlight operational risks.
+- Identify performance changes.
+- Prepare executive briefings.
+
+### 2. Finance Intelligence Agent
+
+Responsibilities:
+
+- Analyse revenue and expenses.
+- Summarize outstanding payments.
+- Identify unusual financial movements.
+- Monitor budget variances.
+- Prepare financial explanations.
+- Assist with cash flow analysis.
+
+The agent must not independently transfer money, approve payments or post financial transactions.
+
+### 3. Sales Intelligence Agent
+
+Responsibilities:
+
+- Analyse sales performance.
+- Summarize customer activity.
+- Identify inactive customers.
+- Monitor sales pipeline performance.
+- Recommend customer follow-ups.
+- Draft professional sales communications.
+
+### 4. Inventory Intelligence Agent
+
+Responsibilities:
+
+- Monitor stock levels.
+- Identify fast-moving products.
+- Identify slow-moving products.
+- Detect unusual stock movements.
+- Estimate potential stock shortages.
+- Generate replenishment recommendations.
+
+Clearly distinguish forecasts from confirmed inventory information.
+
+### 5. HR Intelligence Agent
+
+Responsibilities:
+
+- Summarize authorized workforce information.
+- Analyse attendance trends.
+- Assist with workforce planning.
+- Summarize training and performance records.
+- Help employees understand HR policies.
+
+Enforce strict access restrictions on confidential personnel information.
+
+### 6. Operations Intelligence Agent
+
+Responsibilities:
+
+- Monitor outstanding tasks.
+- Analyse project progress.
+- Identify operational bottlenecks.
+- Track overdue activities.
+- Recommend process improvements.
+
+### 7. Research and Reporting Agent
+
+Responsibilities:
+
+- Generate customized reports.
+- Analyse uploaded business documents.
+- Compare reporting periods.
+- Produce management summaries.
+- Prepare decision-support briefs.
+
+## C. AI orchestration architecture
+
+Develop a central orchestrator that determines which specialist capability should handle a request.
+
+Use a modular architecture:
+
+USER
+  ↓
+BUSINESS OS AI COPILOT
+  ↓
+INTENT CLASSIFICATION AND PERMISSION CHECK
+  ↓
+AI ORCHESTRATOR
+  ↓
+SPECIALIST BUSINESS AGENTS
+  ↓
+AUTHORIZED APPLICATION TOOLS
+  ↓
+DATABASE AND BUSINESS SERVICES
+  ↓
+VALIDATED RESULTS
+  ↓
+AI RESPONSE TO USER
+
+Start with one orchestrator and well-defined specialist tools. Introduce independent autonomous agents only where they add measurable value.
+
+Do not create unnecessary agents simply to increase complexity.
+
+## D. AI tool integration
+
+Create controlled tools for:
+
+- Retrieving sales information.
+- Retrieving financial summaries.
+- Searching customers.
+- Reading inventory levels.
+- Checking supplier records.
+- Retrieving project status.
+- Drafting reports.
+- Preparing quotations.
+- Drafting customer communications.
+- Creating tasks.
+- Preparing approval requests.
+
+AI must access these functions through authorized server-side application services.
+
+Never expose unrestricted database access or unrestricted SQL execution to AI agents.
+
+## E. AI actions and approval controls
+
+Classify AI operations into three levels:
+
+LEVEL 1 — READ
+
+The AI may retrieve and analyse information the current user is authorized to see.
+
+LEVEL 2 — PREPARE
+
+The AI may draft invoices, reports, purchase requests, messages and other proposed actions.
+
+These drafts must be reviewed.
+
+LEVEL 3 — EXECUTE
+
+Actions that change important business records must use controlled application functions and enforce the appropriate approval process.
+
+Require human approval for sensitive actions, including:
+
+- Posting financial transactions.
+- Approving payments.
+- Issuing refunds.
+- Modifying payroll.
+- Changing employee permissions.
+- Deleting important records.
+- Executing large purchases.
+
+Every AI action must be traceable to its requesting user and relevant approval.
+
+## F. AI knowledge and memory
+
+Develop a controlled company knowledge layer.
+
+Allow authorized AI functions to retrieve information from:
+
+- Approved company documents.
+- Company policies.
+- Product information.
+- Operational records.
+- Financial records.
+- Customer records.
+- Business reports.
+
+Use retrieval-augmented generation where it is appropriate.
+
+Keep structured business data and document knowledge separate.
+
+AI must respect organization boundaries and user-level permissions when retrieving information.
+
+Do not let an AI agent remember or expose confidential information across different organizations.
+
+## G. AI quality and monitoring
+
+Include:
+
+- AI execution logs.
+- Tool call history.
+- Error monitoring.
+- Response evaluation.
+- User feedback.
+- Token and usage tracking.
+- Configurable AI budgets.
+- Model selection.
+- Provider failover where appropriate.
+- Prompt and output safety checks.
+
+Protect AI systems against prompt injection and malicious instructions inside uploaded documents.
+
+The AI must acknowledge uncertainty and never invent information absent from the company's records.
+
+## H. Multi-provider AI architecture
+
+Design a provider-independent AI integration layer.
+
+Allow integration with:
+
+- Google Gemini.
+- OpenAI models.
+- Other compatible providers.
+
+Keep provider credentials securely on the server.
+
+Support model selection by task, cost and capability.
+
+Make provider replacement possible without rebuilding the entire business management platform.
+
+---
+
+# 7. DATABASE AND BACKEND ARCHITECTURE
+
+Use a structured, reliable backend.
+
+Preferred technology stack:
+
+FRONTEND:
+- React.
+- TypeScript.
+- Next.js.
+- Tailwind CSS.
+- Reusable component architecture.
+
+BACKEND:
+- Server-side application services.
+- Secure API endpoints.
+- Background job processing.
+- Validated business logic.
+
+DATABASE:
+- PostgreSQL.
+- Supabase as the preferred managed database and authentication option.
+- Database migrations.
+- Appropriate indexes.
+- Referential integrity.
+- Row-level security.
+
+STORAGE:
+- Secure object storage for uploaded files.
+
+AI:
+- Modular AI provider integrations.
+- Server-side orchestration.
+- Controlled tool execution.
+
+Use current stable, mutually compatible dependencies. Verify supported versions before implementation.
+
+Prefer a modular monolith initially rather than introducing unnecessary microservices.
+
+## Database structure
+
+Design normalized and properly related tables for:
+
+- Organizations.
+- Organization settings.
+- Branches.
+- Departments.
+- Users.
+- Roles.
+- Permissions.
+- Customers.
+- Suppliers.
+- Products.
+- Warehouses.
+- Stock locations.
+- Inventory movements.
+- Sales orders.
+- Sales invoices.
+- Invoice items.
+- Payments.
+- Expenses.
+- Chart of accounts.
+- Journal entries.
+- Journal lines.
+- Purchase orders.
+- Goods received.
+- Supplier bills.
+- Employees.
+- Attendance.
+- Leave applications.
+- Payroll records.
+- Projects.
+- Tasks.
+- Documents.
+- Workflow definitions.
+- Workflow executions.
+- Notifications.
+- AI sessions.
+- AI tool executions.
+- Approval requests.
+- Audit records.
+
+Use foreign keys, appropriate uniqueness constraints and transaction boundaries.
+
+Do not rely on frontend calculations for authoritative financial or inventory records.
+
+## Multi-tenancy
+
+Each organization must have an isolated workspace.
+
+Use tenant-aware database design.
+
+Every organization-owned record must be scoped to its organization.
+
+Enforce isolation on the server and database, not merely by filtering the frontend.
+
+Implement row-level security and verify that users cannot access another organization's information by manipulating API requests.
+
+Support:
+
+- Multiple organizations.
+- Multiple branches.
+- Multiple warehouses.
+- Organization-specific settings.
+- Organization-specific permissions.
+
+---
+
+# 8. AUTHENTICATION, SECURITY AND ADMINISTRATION
+
+Develop a robust access management system.
+
+User roles should include:
+
+- Business Owner.
+- Super Administrator.
+- Organization Administrator.
+- Finance Manager.
+- Accountant.
+- Sales Manager.
+- Sales Representative.
+- Inventory Manager.
+- Procurement Officer.
+- HR Manager.
+- Project Manager.
+- Employee.
+- Auditor.
+
+Allow administrators to define custom roles and permissions.
+
+Implement:
+
+- Secure authentication.
+- Email verification.
+- Password recovery.
+- Secure session handling.
+- Optional multifactor authentication.
+- Invitation-based onboarding.
+- Role-based access control.
+- Audit trails.
+- Server-side permission verification.
+- Rate limiting.
+- Input validation.
+- Secure file access.
+- Encryption in transit and at rest.
+- Secure API credential management.
+
+Use OWASP ASVS 5.0.0 as the security verification baseline.
+
+Financial and administrative actions must have an attributable audit trail.
+
+Do not allow an ordinary employee to modify organization-wide security settings.
+
+---
+
+# 9. REPORTING AND ADVANCED ANALYTICS
+
+Build an advanced business analytics centre.
+
+Reports must cover:
+
+FINANCE:
+- Revenue.
+- Expenses.
+- Profitability.
+- Cash flow.
+- Budgets.
+- Receivables.
+- Payables.
+
+SALES:
+- Sales by period.
+- Sales by employee.
+- Customer performance.
+- Conversion rates.
+- Product performance.
+
+INVENTORY:
+- Stock valuation.
+- Stock movement.
+- Reorder requirements.
+- Fast-moving products.
+- Slow-moving products.
+
+HUMAN RESOURCES:
+- Attendance.
+- Leave.
+- Workforce statistics.
+- Performance.
+
+PROJECTS:
+- Progress.
+- Deadlines.
+- Budgets.
+- Resource utilization.
+
+Allow users to:
+
+- Select reporting periods.
+- Compare reporting periods.
+- Filter results.
+- Drill down into records.
+- Export CSV.
+- Generate PDF reports.
+- Save reports.
+- Schedule reports where supported.
+
+The analytics engine must use verified records rather than artificial dashboard values.
+
+---
+
+# 10. INTERNATIONALIZATION AND BUSINESS CONFIGURATION
+
+Do not hardcode the platform for one country.
+
+Support configurable:
+
+- Currency.
+- Date format.
+- Time zone.
+- Number format.
+- Languages.
+- Tax rules.
+- Financial years.
+- Business addresses.
+- Company information.
+- Accounting periods.
+
+Start with a configurable international architecture.
+
+Enable country-specific compliance and payroll extensions only when their rules have been verified.
+
+---
+
+# 11. COMMERCIAL SAAS CAPABILITIES
+
+Architect the platform to support eventual commercialization.
+
+Provide a foundation for:
+
+- Business registration and onboarding.
+- Organization workspaces.
+- Subscription plans.
+- Free trials.
+- Usage limits.
+- Feature entitlements.
+- Subscription management.
+- Billing history.
+- Upgrade and downgrade workflows.
+- Organization suspension and reactivation.
+- Usage monitoring.
+
+Design the subscription layer separately from the core business management engine.
+
+Do not invent subscription prices or integrate a payment provider using fabricated credentials.
+
+Make payment providers configurable.
+
+---
+
+# 12. TESTING AND QUALITY ASSURANCE
+
+Do not assume that code generation means a feature is functional.
+
+Implement unit tests, integration tests and end-to-end tests.
+
+Test the following critical workflows:
+
+TEST 1: SALES
+
+Create a customer, create an order, issue an invoice, dispatch the goods, record a payment and verify that all related records update correctly.
+
+TEST 2: PROCUREMENT
+
+Create a purchase request, approve it, issue a purchase order, receive stock, record a supplier bill and verify the inventory and accounting changes.
+
+TEST 3: FINANCE
+
+Create financial transactions and verify that all journal entries balance.
+
+TEST 4: INVENTORY
+
+Transfer stock between warehouses and verify that source and destination quantities remain correct.
+
+TEST 5: SECURITY
+
+Attempt to access another organization's data using a different user account. Verify that access is denied at the server and database levels.
+
+TEST 6: AI
+
+Ask the AI to summarize financial records. Verify that the answer matches the underlying database calculations.
+
+TEST 7: AI AUTHORIZATION
+
+Attempt to make the AI execute a sensitive action without approval. Verify that execution is blocked.
+
+TEST 8: RESPONSIVENESS
+
+Verify navigation, tables, dashboards and forms on mobile, tablet and desktop layouts.
+
+TEST 9: ERROR HANDLING
+
+Test incomplete forms, invalid records, duplicate submissions, failed requests and interrupted operations.
+
+Fix errors before marking the corresponding module complete.
+
+---
+
+# 13. DEVELOPMENT STRATEGY
+
+Build the platform incrementally.
+
+Do not attempt to generate the entire application in one uncontrolled coding operation.
+
+STAGE 1 — PRODUCT FOUNDATION
+
+- Establish architecture.
+- Design the database.
+- Create the design system.
+- Implement authentication.
+- Implement organizations and user roles.
+- Build the main application shell.
+
+STAGE 2 — OPERATIONAL FOUNDATION
+
+- Build dashboard.
+- Implement customers.
+- Implement products.
+- Implement suppliers.
+- Implement sales orders.
+- Implement invoices.
+- Implement inventory.
+
+STAGE 3 — FINANCIAL SYSTEM
+
+- Implement chart of accounts.
+- Implement double-entry ledger.
+- Implement expenses.
+- Implement payment recording.
+- Implement financial reports.
+- Verify financial consistency.
+
+STAGE 4 — BUSINESS OPERATIONS
+
+- Build procurement.
+- Build employee management.
+- Build projects.
+- Build documents.
+- Build workflows and approvals.
+
+STAGE 5 — AI INTELLIGENCE
+
+- Implement the Business Copilot.
+- Connect authorized data retrieval tools.
+- Implement specialist AI capabilities.
+- Add approval controls.
+- Add monitoring and evaluation.
+- Test accuracy and access restrictions.
+
+STAGE 6 — COMMERCIAL EXPANSION
+
+- Implement multi-tenant SaaS features.
+- Add subscription management.
+- Optimize for multiple organizations.
+- Add integrations.
+- Prepare production deployment.
+
+STAGE 7 — FINAL QUALITY ASSURANCE
+
+- Run all tests.
+- Verify security.
+- Inspect the entire interface.
+- Check mobile responsiveness.
+- Verify financial calculations.
+- Resolve critical defects.
+- Prepare deployment documentation.
+
+---
+
+# 14. NON-NEGOTIABLE DEVELOPMENT RULES
+
+1. Do not create buttons that do nothing.
+2. Do not create fake analytics or invented business records.
+3. Do not simulate database functionality in the production application.
+4. Do not expose secret API keys.
+5. Do not give AI unrestricted database access.
+6. Do not allow unauthorized cross-company access.
+7. Do not delete posted financial records without a controlled correction process.
+8. Do not mark unfinished features as complete.
+9. Do not sacrifice security for convenience.
+10. Do not create unnecessary complexity.
+11. Do not sacrifice usability for visual effects.
+12. Do not implement financial calculations using unreliable AI-generated numbers.
+
+Every important feature must have:
+
+- A real user interface.
+- A working backend operation.
+- Database persistence.
+- Validation.
+- Appropriate permissions.
+- Error handling.
+- Relevant tests.
+
+Where a service requires external credentials, implement the integration interface and explain how the owner can configure it.
+
+Do not pretend an unavailable external service is connected.
+
+---
+
+# 15. FINAL EXPECTED DELIVERABLE
+
+Deliver a professional Business Management System that includes:
+
+1. Premium enterprise user interface.
+2. Responsive web application.
+3. Secure authentication.
+4. Organization and employee management.
+5. Complete operational modules.
+6. Reliable financial architecture.
+7. Integrated inventory and procurement.
+8. Real-time business analytics.
+9. AI-powered Business Copilot.
+10. Modular specialist AI capabilities.
+11. Automated business workflows.
+12. Role-based access control.
+13. Multi-tenant architecture.
+14. Security and audit trails.
+15. Testing and deployment documentation.
+
+The finished product should be architected as a foundation for a serious commercial SaaS business.
+
+---
+
+# 16. YOUR FIRST EXECUTION INSTRUCTION
+
+Before writing substantial amounts of code:
+
+1. Inspect the development environment and its capabilities.
+2. Produce a system architecture.
+3. Produce the initial database schema and entity relationships.
+4. Define the module boundaries.
+5. Design the interface and design system.
+6. Identify external integrations and their dependencies.
+7. Create a phased implementation plan.
+8. Identify risks and unresolved assumptions.
+
+Then begin implementation.
+
+Build and test a complete working vertical slice before expanding across every module.
+
+Maintain a development checklist showing:
+
+- Completed features.
+- Features currently being developed.
+- Outstanding features.
+- Tests passed.
+- Tests failed.
+- Known limitations.
+
+At the end of every development stage, provide a technical report explaining what was implemented, how it works and what still needs attention.
+
+Think like an experienced international software engineering company.
+
+The objective is not to create something that merely looks impressive.
+
+The objective is to create something businesses can actually depend on.

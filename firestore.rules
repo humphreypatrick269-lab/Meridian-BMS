@@ -1,0 +1,1228 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Core Primitives ----------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isPlatformAdmin() {
+      return isVerified() && request.auth.token.email == 'humphreypatrick269@gmail.com';
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isNonNegNumber(val, maxVal) {
+      return (val is int || val is float) && val >= 0 && val <= maxVal;
+    }
+
+    function isOptionalNumber(data, key, maxVal) {
+      return !(key in data) || isNonNegNumber(data[key], maxVal);
+    }
+
+    function isValidDateStr(val) {
+      return val is string && val.size() >= 8 && val.size() <= 20;
+    }
+
+    function isOptionalDateStr(data, key) {
+      return !(key in data) || (data[key] is string && data[key].size() <= 20);
+    }
+
+    function memberPath(orgId, uid) {
+      return /databases/$(database)/documents/organizations/$(orgId)/members/$(uid);
+    }
+
+    function isMember(orgId) {
+      return isVerified() && exists(memberPath(orgId, request.auth.uid));
+    }
+
+    function getMember(orgId) {
+      return get(memberPath(orgId, request.auth.uid)).data;
+    }
+
+    function isActiveMember(orgId) {
+      return isMember(orgId) && getMember(orgId).status == 'active';
+    }
+
+    function isOrgAdmin(orgId) {
+      return isPlatformAdmin() || (isActiveMember(orgId) && getMember(orgId).role == 'admin');
+    }
+
+    function isOrgManagerOrAdmin(orgId) {
+      return isOrgAdmin(orgId) || (isActiveMember(orgId) && getMember(orgId).role == 'manager');
+    }
+
+    function canReadModule(orgId, mod) {
+      return isOrgAdmin(orgId) || (
+        isActiveMember(orgId) &&
+        getMember(orgId).permissions is map &&
+        mod in getMember(orgId).permissions &&
+        getMember(orgId).permissions[mod] in ['read', 'write']
+      );
+    }
+
+    function canWriteModule(orgId, mod) {
+      return isOrgAdmin(orgId) || (
+        isActiveMember(orgId) &&
+        getMember(orgId).permissions is map &&
+        mod in getMember(orgId).permissions &&
+        getMember(orgId).permissions[mod] == 'write'
+      );
+    }
+
+    function isValidPermissionsMap(p) {
+      return p is map && p.keys().hasOnly([
+        'dashboard', 'finance', 'inventory', 'sales', 'customers',
+        'employees', 'procurement', 'projects', 'documents', 'workflows',
+        'reports', 'ai', 'integrations', 'billing', 'platform_admin', 'settings'
+      ]);
+    }
+
+    function isBoundedItemsList(items) {
+      return items is list && items.size() <= 50 && (items.size() == 0 || items[0] is map);
+    }
+
+    // ---------- Entity Validation Blueprints ----------
+    function isValidUserPreferences(p) {
+      return p is map
+        && p.keys().hasOnly(['theme', 'accent', 'density', 'textScale', 'sidebarMode', 'sidebarCollapsed', 'motion', 'background'])
+        && (!('theme' in p) || p.theme in ['light', 'dark', 'system'])
+        && (!('accent' in p) || p.accent in ['copper', 'champagne', 'terracotta', 'burgundy', 'slate'])
+        && (!('density' in p) || p.density in ['comfortable', 'compact', 'spacious'])
+        && (!('textScale' in p) || p.textScale in ['small', 'standard', 'large'])
+        && (!('sidebarMode' in p) || p.sidebarMode in ['expanded', 'collapsed', 'remember'])
+        && (!('sidebarCollapsed' in p) || p.sidebarCollapsed is bool)
+        && (!('motion' in p) || p.motion in ['standard', 'reduced'])
+        && (!('background' in p) || p.background in ['warm_paper', 'clean_white', 'soft_neutral', 'graphite', 'deep_charcoal']);
+    }
+
+    function isValidUserProfile(d) {
+      return d.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'orgId', 'preferences', 'createdAt', 'updatedAt'])
+        && isValidId(d.uid)
+        && d.uid == request.auth.uid
+        && isValidString(d.email, 3, 200)
+        && isValidString(d.displayName, 1, 120)
+        && isOptionalString(d, 'photoURL', 500)
+        && isOptionalString(d, 'orgId', 128)
+        && (!('preferences' in d) || isValidUserPreferences(d.preferences))
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidOrg(d) {
+      return d.keys().hasAll(['name', 'industry', 'currency', 'fiscalYearStart', 'taxRate', 'ownerId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['name', 'industry', 'currency', 'fiscalYearStart', 'taxRate', 'ownerId', 'createdAt', 'updatedAt'])
+        && isValidString(d.name, 1, 140)
+        && isValidString(d.industry, 1, 80)
+        && isValidString(d.currency, 3, 3)
+        && d.currency.matches('^[A-Z]{3}$')
+        && (d.fiscalYearStart is int || d.fiscalYearStart is float)
+        && d.fiscalYearStart >= 1 && d.fiscalYearStart <= 12
+        && isNonNegNumber(d.taxRate, 100)
+        && isValidId(d.ownerId)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidMember(d) {
+      return d.keys().hasAll(['uid', 'email', 'displayName', 'role', 'status', 'permissions', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'customRoleName', 'department', 'status', 'permissions', 'createdAt', 'updatedAt'])
+        && isValidId(d.uid)
+        && isValidString(d.email, 3, 200)
+        && isValidString(d.displayName, 1, 120)
+        && d.role in ['admin', 'manager', 'employee', 'custom']
+        && isOptionalString(d, 'customRoleName', 60)
+        && isOptionalString(d, 'department', 80)
+        && d.status in ['active', 'invited', 'suspended']
+        && isValidPermissionsMap(d.permissions)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidRoleDef(d) {
+      return d.keys().hasAll(['name', 'permissions', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['name', 'description', 'permissions', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidString(d.name, 1, 60)
+        && isOptionalString(d, 'description', 300)
+        && isValidPermissionsMap(d.permissions)
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(d) {
+      return d.keys().hasAll(['type', 'category', 'amount', 'date', 'description', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['type', 'category', 'amount', 'date', 'description', 'reference', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.type in ['income', 'expense']
+        && isValidString(d.category, 1, 80)
+        && isNonNegNumber(d.amount, 1000000000)
+        && isValidDateStr(d.date)
+        && isValidString(d.description, 1, 300)
+        && isOptionalString(d, 'reference', 80)
+        && d.status in ['cleared', 'pending', 'void']
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidBudget(d) {
+      return d.keys().hasAll(['name', 'category', 'limitAmount', 'period', 'startDate', 'endDate', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['name', 'category', 'limitAmount', 'period', 'startDate', 'endDate', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidString(d.name, 1, 100)
+        && isValidString(d.category, 1, 80)
+        && isNonNegNumber(d.limitAmount, 1000000000)
+        && d.period in ['monthly', 'quarterly', 'annual']
+        && isValidDateStr(d.startDate)
+        && isValidDateStr(d.endDate)
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidInvoice(d) {
+      return d.keys().hasAll(['invoiceNumber', 'docType', 'customerName', 'issueDate', 'dueDate', 'subtotal', 'taxAmount', 'total', 'amountPaid', 'status', 'items', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['invoiceNumber', 'docType', 'customerId', 'customerName', 'issueDate', 'dueDate', 'subtotal', 'taxAmount', 'total', 'amountPaid', 'status', 'items', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidString(d.invoiceNumber, 1, 40)
+        && d.docType in ['invoice', 'quotation']
+        && isOptionalString(d, 'customerId', 128)
+        && isValidString(d.customerName, 1, 140)
+        && isValidDateStr(d.issueDate)
+        && isValidDateStr(d.dueDate)
+        && isNonNegNumber(d.subtotal, 1000000000)
+        && isNonNegNumber(d.taxAmount, 1000000000)
+        && isNonNegNumber(d.total, 1000000000)
+        && isNonNegNumber(d.amountPaid, 1000000000)
+        && d.status in ['draft', 'sent', 'partial', 'paid', 'overdue', 'cancelled']
+        && isBoundedItemsList(d.items)
+        && isOptionalString(d, 'notes', 500)
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidProduct(d) {
+      return d.keys().hasAll(['sku', 'name', 'type', 'category', 'unitPrice', 'costPrice', 'stockQty', 'reorderLevel', 'unit', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['sku', 'name', 'type', 'category', 'unitPrice', 'costPrice', 'stockQty', 'reorderLevel', 'unit', 'supplierId', 'description', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidString(d.sku, 1, 40)
+        && isValidString(d.name, 1, 140)
+        && d.type in ['product', 'service']
+        && isValidString(d.category, 1, 80)
+        && isNonNegNumber(d.unitPrice, 100000000)
+        && isNonNegNumber(d.costPrice, 100000000)
+        && isNonNegNumber(d.stockQty, 100000000)
+        && isNonNegNumber(d.reorderLevel, 100000000)
+        && isValidString(d.unit, 1, 24)
+        && isOptionalString(d, 'supplierId', 128)
+        && isOptionalString(d, 'description', 400)
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidStockMovement(d) {
+      return d.keys().hasAll(['productId', 'productName', 'changeQty', 'previousQty', 'newQty', 'reason', 'createdBy', 'createdAt'])
+        && d.keys().hasOnly(['productId', 'productName', 'changeQty', 'previousQty', 'newQty', 'reason', 'reference', 'note', 'createdBy', 'createdAt'])
+        && isValidId(d.productId)
+        && isValidString(d.productName, 1, 140)
+        && (d.changeQty is int || d.changeQty is float)
+        && isNonNegNumber(d.previousQty, 100000000)
+        && isNonNegNumber(d.newQty, 100000000)
+        && d.reason in ['sale', 'purchase', 'adjustment', 'return']
+        && isOptionalString(d, 'reference', 80)
+        && isOptionalString(d, 'note', 300)
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp;
+    }
+
+    function isValidCustomer(d) {
+      return d.keys().hasAll(['name', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['name', 'company', 'email', 'phone', 'address', 'segment', 'status', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidString(d.name, 1, 140)
+        && isOptionalString(d, 'company', 140)
+        && isOptionalString(d, 'email', 200)
+        && isOptionalString(d, 'phone', 40)
+        && isOptionalString(d, 'address', 240)
+        && isOptionalString(d, 'segment', 60)
+        && d.status in ['active', 'inactive', 'lead']
+        && isOptionalString(d, 'notes', 600)
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidCommunication(d) {
+      return d.keys().hasAll(['customerId', 'channel', 'subject', 'summary', 'createdBy', 'createdAt'])
+        && d.keys().hasOnly(['customerId', 'customerName', 'channel', 'subject', 'summary', 'followUpDate', 'createdBy', 'createdAt'])
+        && isValidId(d.customerId)
+        && isOptionalString(d, 'customerName', 140)
+        && d.channel in ['email', 'phone', 'meeting', 'note']
+        && isValidString(d.subject, 1, 160)
+        && isValidString(d.summary, 1, 1000)
+        && isOptionalDateStr(d, 'followUpDate')
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp;
+    }
+
+    function isValidLead(d) {
+      return d.keys().hasAll(['title', 'customerName', 'estimatedValue', 'stage', 'probability', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['title', 'customerName', 'company', 'email', 'estimatedValue', 'stage', 'probability', 'expectedCloseDate', 'assignedTo', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidString(d.title, 1, 160)
+        && isValidString(d.customerName, 1, 140)
+        && isOptionalString(d, 'company', 140)
+        && isOptionalString(d, 'email', 200)
+        && isNonNegNumber(d.estimatedValue, 1000000000)
+        && d.stage in ['new', 'qualified', 'proposal', 'negotiation', 'won', 'lost']
+        && isNonNegNumber(d.probability, 100)
+        && isOptionalDateStr(d, 'expectedCloseDate')
+        && isOptionalString(d, 'assignedTo', 120)
+        && isOptionalString(d, 'notes', 500)
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidSale(d) {
+      return d.keys().hasAll(['orderNumber', 'customerName', 'date', 'items', 'subtotal', 'taxAmount', 'total', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['orderNumber', 'customerId', 'customerName', 'date', 'items', 'subtotal', 'taxAmount', 'total', 'status', 'invoiceId', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidString(d.orderNumber, 1, 40)
+        && isOptionalString(d, 'customerId', 128)
+        && isValidString(d.customerName, 1, 140)
+        && isValidDateStr(d.date)
+        && isBoundedItemsList(d.items)
+        && isNonNegNumber(d.subtotal, 1000000000)
+        && isNonNegNumber(d.taxAmount, 1000000000)
+        && isNonNegNumber(d.total, 1000000000)
+        && d.status in ['completed', 'pending', 'cancelled']
+        && isOptionalString(d, 'invoiceId', 128)
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidSupplier(d) {
+      return d.keys().hasAll(['name', 'rating', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['name', 'contactName', 'email', 'phone', 'address', 'category', 'rating', 'paymentTerms', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidString(d.name, 1, 140)
+        && isOptionalString(d, 'contactName', 120)
+        && isOptionalString(d, 'email', 200)
+        && isOptionalString(d, 'phone', 40)
+        && isOptionalString(d, 'address', 240)
+        && isOptionalString(d, 'category', 80)
+        && isNonNegNumber(d.rating, 5)
+        && isOptionalString(d, 'paymentTerms', 60)
+        && d.status in ['active', 'inactive']
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidPurchaseOrder(d) {
+      return d.keys().hasAll(['poNumber', 'supplierName', 'orderDate', 'items', 'total', 'status', 'paymentStatus', 'amountPaid', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['poNumber', 'supplierId', 'supplierName', 'orderDate', 'expectedDate', 'items', 'total', 'status', 'paymentStatus', 'amountPaid', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidString(d.poNumber, 1, 40)
+        && isOptionalString(d, 'supplierId', 128)
+        && isValidString(d.supplierName, 1, 140)
+        && isValidDateStr(d.orderDate)
+        && isOptionalDateStr(d, 'expectedDate')
+        && isBoundedItemsList(d.items)
+        && isNonNegNumber(d.total, 1000000000)
+        && d.status in ['draft', 'ordered', 'received', 'cancelled']
+        && d.paymentStatus in ['unpaid', 'partial', 'paid']
+        && isNonNegNumber(d.amountPaid, 1000000000)
+        && isOptionalString(d, 'notes', 500)
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidDepartment(d) {
+      return d.keys().hasAll(['name', 'budget', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['name', 'headName', 'budget', 'description', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidString(d.name, 1, 80)
+        && isOptionalString(d, 'headName', 120)
+        && isNonNegNumber(d.budget, 1000000000)
+        && isOptionalString(d, 'description', 300)
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidEmployee(d) {
+      return d.keys().hasAll(['fullName', 'department', 'position', 'status', 'hireDate', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['fullName', 'department', 'position', 'status', 'hireDate', 'managerName', 'workEmail', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidString(d.fullName, 1, 120)
+        && isValidString(d.department, 1, 80)
+        && isValidString(d.position, 1, 100)
+        && d.status in ['active', 'on_leave', 'terminated']
+        && isValidDateStr(d.hireDate)
+        && isOptionalString(d, 'managerName', 120)
+        && isOptionalString(d, 'workEmail', 200)
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidEmployeePrivate(d) {
+      return d.keys().hasAll(['baseSalary', 'payFrequency', 'updatedAt'])
+        && d.keys().hasOnly(['personalEmail', 'phone', 'address', 'baseSalary', 'payFrequency', 'bankReference', 'taxIdLast4', 'emergencyContact', 'updatedAt'])
+        && isOptionalString(d, 'personalEmail', 200)
+        && isOptionalString(d, 'phone', 40)
+        && isOptionalString(d, 'address', 240)
+        && isNonNegNumber(d.baseSalary, 100000000)
+        && d.payFrequency in ['monthly', 'biweekly', 'weekly', 'annual']
+        && isOptionalString(d, 'bankReference', 80)
+        && isOptionalString(d, 'taxIdLast4', 8)
+        && isOptionalString(d, 'emergencyContact', 140)
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidAttendance(d) {
+      return d.keys().hasAll(['employeeId', 'employeeName', 'date', 'status', 'hoursWorked', 'createdBy', 'createdAt'])
+        && d.keys().hasOnly(['employeeId', 'employeeName', 'date', 'status', 'hoursWorked', 'note', 'createdBy', 'createdAt'])
+        && isValidId(d.employeeId)
+        && isValidString(d.employeeName, 1, 120)
+        && isValidDateStr(d.date)
+        && d.status in ['present', 'absent', 'late', 'remote']
+        && isNonNegNumber(d.hoursWorked, 24)
+        && isOptionalString(d, 'note', 200)
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp;
+    }
+
+    function isValidLeaveRequest(d) {
+      return d.keys().hasAll(['employeeId', 'employeeName', 'leaveType', 'startDate', 'endDate', 'days', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['employeeId', 'employeeName', 'leaveType', 'startDate', 'endDate', 'days', 'status', 'reason', 'reviewedBy', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(d.employeeId)
+        && isValidString(d.employeeName, 1, 120)
+        && d.leaveType in ['annual', 'sick', 'personal', 'unpaid']
+        && isValidDateStr(d.startDate)
+        && isValidDateStr(d.endDate)
+        && isNonNegNumber(d.days, 365)
+        && d.status in ['pending', 'approved', 'rejected']
+        && isOptionalString(d, 'reason', 400)
+        && isOptionalString(d, 'reviewedBy', 120)
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidPayrollRun(d) {
+      return d.keys().hasAll(['period', 'payDate', 'employeeId', 'employeeName', 'grossPay', 'deductions', 'netPay', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['period', 'payDate', 'employeeId', 'employeeName', 'grossPay', 'deductions', 'netPay', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidString(d.period, 1, 40)
+        && isValidDateStr(d.payDate)
+        && isValidId(d.employeeId)
+        && isValidString(d.employeeName, 1, 120)
+        && isNonNegNumber(d.grossPay, 100000000)
+        && isNonNegNumber(d.deductions, 100000000)
+        && isNonNegNumber(d.netPay, 100000000)
+        && d.status in ['draft', 'approved', 'paid']
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidPerformanceReview(d) {
+      return d.keys().hasAll(['employeeId', 'employeeName', 'period', 'rating', 'summary', 'createdBy', 'createdAt'])
+        && d.keys().hasOnly(['employeeId', 'employeeName', 'period', 'rating', 'summary', 'goals', 'reviewerName', 'createdBy', 'createdAt'])
+        && isValidId(d.employeeId)
+        && isValidString(d.employeeName, 1, 120)
+        && isValidString(d.period, 1, 40)
+        && isNonNegNumber(d.rating, 5)
+        && isValidString(d.summary, 1, 600)
+        && isOptionalString(d, 'goals', 600)
+        && isOptionalString(d, 'reviewerName', 120)
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp;
+    }
+
+    function isValidProject(d) {
+      return d.keys().hasAll(['name', 'status', 'budget', 'spent', 'startDate', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['name', 'description', 'status', 'budget', 'spent', 'startDate', 'endDate', 'ownerName', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidString(d.name, 1, 140)
+        && isOptionalString(d, 'description', 600)
+        && d.status in ['planned', 'active', 'on_hold', 'completed', 'cancelled']
+        && isNonNegNumber(d.budget, 1000000000)
+        && isNonNegNumber(d.spent, 1000000000)
+        && isValidDateStr(d.startDate)
+        && isOptionalDateStr(d, 'endDate')
+        && isOptionalString(d, 'ownerName', 120)
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidTask(d) {
+      return d.keys().hasAll(['title', 'priority', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['projectId', 'projectName', 'title', 'description', 'assigneeName', 'priority', 'status', 'dueDate', 'createdBy', 'createdAt', 'updatedAt'])
+        && isOptionalString(d, 'projectId', 128)
+        && isOptionalString(d, 'projectName', 140)
+        && isValidString(d.title, 1, 160)
+        && isOptionalString(d, 'description', 500)
+        && isOptionalString(d, 'assigneeName', 120)
+        && d.priority in ['low', 'medium', 'high', 'urgent']
+        && d.status in ['todo', 'in_progress', 'review', 'done']
+        && isOptionalDateStr(d, 'dueDate')
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(d) {
+      return d.keys().hasAll(['actorId', 'actorEmail', 'action', 'module', 'summary', 'createdAt'])
+        && d.keys().hasOnly(['actorId', 'actorEmail', 'action', 'module', 'entityId', 'summary', 'createdAt'])
+        && isValidId(d.actorId)
+        && d.actorId == request.auth.uid
+        && isValidString(d.actorEmail, 3, 200)
+        && isValidString(d.action, 1, 80)
+        && isValidString(d.module, 1, 40)
+        && isOptionalString(d, 'entityId', 128)
+        && isValidString(d.summary, 1, 300)
+        && d.createdAt is timestamp;
+    }
+
+    function isValidAiProposal(d) {
+      return d.keys().hasAll(['title', 'rationale', 'actionType', 'targetModule', 'status', 'requestedBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['title', 'rationale', 'actionType', 'targetModule', 'payloadSummary', 'status', 'requestedBy', 'reviewedBy', 'createdAt', 'updatedAt'])
+        && isValidString(d.title, 1, 160)
+        && isValidString(d.rationale, 1, 600)
+        && d.actionType in ['create_task', 'restock_alert', 'expense_review', 'create_budget', 'custom']
+        && isValidString(d.targetModule, 1, 40)
+        && isOptionalString(d, 'payloadSummary', 400)
+        && d.status in ['pending', 'approved', 'rejected']
+        && isValidId(d.requestedBy)
+        && isOptionalString(d, 'reviewedBy', 128)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidLedgerAccount(d) {
+      return d.keys().hasAll(['code', 'name', 'type', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['code', 'name', 'type', 'description', 'isSystem', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidString(d.code, 1, 16)
+        && isValidString(d.name, 1, 100)
+        && d.type in ['asset', 'liability', 'equity', 'revenue', 'expense']
+        && isOptionalString(d, 'description', 200)
+        && (!('isSystem' in d) || d.isSystem is bool)
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidJournalEntry(d) {
+      return d.keys().hasAll(['entryNumber', 'date', 'description', 'status', 'lines', 'totalDebit', 'totalCredit', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['entryNumber', 'date', 'description', 'reference', 'status', 'lines', 'totalDebit', 'totalCredit', 'reversalOfId', 'reversedById', 'postedAt', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidString(d.entryNumber, 1, 40)
+        && isValidDateStr(d.date)
+        && isValidString(d.description, 1, 300)
+        && isOptionalString(d, 'reference', 80)
+        && d.status in ['draft', 'posted', 'reversed']
+        && d.lines is list && d.lines.size() >= 2 && d.lines.size() <= 40 && d.lines[0] is map
+        && isNonNegNumber(d.totalDebit, 1000000000)
+        && isNonNegNumber(d.totalCredit, 1000000000)
+        && (d.totalDebit - d.totalCredit) >= -0.01
+        && (d.totalDebit - d.totalCredit) <= 0.01
+        && isOptionalString(d, 'reversalOfId', 128)
+        && isOptionalString(d, 'reversedById', 128)
+        && isOptionalDateStr(d, 'postedAt')
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidDocumentRecord(d) {
+      return d.keys().hasAll(['title', 'category', 'version', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['title', 'category', 'version', 'status', 'linkedModule', 'linkedEntityName', 'externalUrl', 'contentNotes', 'ownerName', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidString(d.title, 1, 160)
+        && d.category in ['contract', 'invoice', 'policy', 'hr', 'procurement', 'report', 'other']
+        && isValidString(d.version, 1, 20)
+        && d.status in ['draft', 'active', 'archived']
+        && isOptionalString(d, 'linkedModule', 40)
+        && isOptionalString(d, 'linkedEntityName', 120)
+        && (!('externalUrl' in d) || (d.externalUrl is string && d.externalUrl.size() <= 500 && d.externalUrl.matches('^https?://.*')))
+        && isOptionalString(d, 'contentNotes', 1000)
+        && isOptionalString(d, 'ownerName', 120)
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidWorkflowRule(d) {
+      return d.keys().hasAll(['name', 'triggerType', 'actionSummary', 'targetModule', 'requiresApproval', 'enabled', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['name', 'triggerType', 'thresholdValue', 'actionSummary', 'targetModule', 'requiresApproval', 'enabled', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidString(d.name, 1, 120)
+        && d.triggerType in ['overdue_invoice', 'low_stock', 'overdue_task', 'pending_leave', 'budget_exceeded']
+        && isOptionalNumber(d, 'thresholdValue', 1000000000)
+        && isValidString(d.actionSummary, 1, 240)
+        && isValidString(d.targetModule, 1, 40)
+        && d.requiresApproval is bool
+        && d.enabled is bool
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidWorkflowExecution(d) {
+      return d.keys().hasAll(['ruleId', 'ruleName', 'triggerType', 'matchedCount', 'status', 'summary', 'executedBy', 'createdAt'])
+        && d.keys().hasOnly(['ruleId', 'ruleName', 'triggerType', 'matchedCount', 'status', 'summary', 'executedBy', 'createdAt'])
+        && isValidId(d.ruleId)
+        && isValidString(d.ruleName, 1, 120)
+        && d.triggerType in ['overdue_invoice', 'low_stock', 'overdue_task', 'pending_leave', 'budget_exceeded']
+        && isNonNegNumber(d.matchedCount, 1000000)
+        && d.status in ['completed', 'needs_review', 'no_match']
+        && isValidString(d.summary, 1, 400)
+        && isValidId(d.executedBy)
+        && d.createdAt is timestamp;
+    }
+
+    function isValidAiLogEntry(d) {
+      return d.keys().hasAll(['question', 'specialist', 'model', 'durationMs', 'summary', 'toolCount', 'status', 'createdBy', 'createdAt'])
+        && d.keys().hasOnly(['question', 'specialist', 'model', 'durationMs', 'summary', 'toolCount', 'status', 'feedback', 'createdBy', 'createdAt'])
+        && isValidString(d.question, 1, 400)
+        && isValidString(d.specialist, 1, 40)
+        && isValidString(d.model, 1, 80)
+        && isNonNegNumber(d.durationMs, 600000)
+        && isOptionalString(d, 'summary', 400)
+        && isNonNegNumber(d.toolCount, 100)
+        && d.status in ['ok', 'error']
+        && (!('feedback' in d) || d.feedback in ['up', 'down'])
+        && isValidId(d.createdBy)
+        && d.createdAt is timestamp;
+    }
+
+    // ---------- Connection test doc ----------
+    match /test/connection {
+      allow read: if false;
+    }
+
+    // ---------- Private User Profiles ----------
+    match /users/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isPlatformAdmin());
+      allow create: if isVerified() && isValidId(userId) && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(userId) && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'orgId', 'preferences', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // ---------- Organization Root & Modules ----------
+    match /organizations/{orgId} {
+      allow get: if isVerified() && isValidId(orgId) && (isActiveMember(orgId) || isPlatformAdmin());
+      allow create: if isVerified() && isValidId(orgId)
+        && isValidOrg(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && getAfter(memberPath(orgId, request.auth.uid)).data.role == 'admin'
+        && getAfter(memberPath(orgId, request.auth.uid)).data.status == 'active';
+      allow update: if isVerified() && isValidId(orgId)
+        && isValidOrg(incoming())
+        && isOrgAdmin(orgId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'industry', 'currency', 'fiscalYearStart', 'taxRate', 'updatedAt']);
+      allow delete: if false;
+
+      // Members (RBAC source of truth)
+      match /members/{memberId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(memberId) && (request.auth.uid == memberId || isOrgAdmin(orgId) || isOrgManagerOrAdmin(orgId));
+        allow list: if isVerified() && isActiveMember(orgId);
+        allow create: if isVerified() && isValidId(orgId) && isValidId(memberId)
+          && isValidMember(incoming())
+          && incoming().uid == memberId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            (memberId == request.auth.uid && incoming().role == 'admin' && getAfter(/databases/$(database)/documents/organizations/$(orgId)).data.ownerId == request.auth.uid)
+            || isOrgAdmin(orgId)
+          );
+        allow update: if isVerified() && isValidId(orgId) && isValidId(memberId)
+          && isValidMember(incoming())
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (isOrgAdmin(orgId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'customRoleName', 'department', 'status', 'permissions', 'updatedAt']))
+            || (request.auth.uid == memberId && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+          );
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(memberId) && isOrgAdmin(orgId) && memberId != request.auth.uid;
+      }
+
+      // Custom Role Definitions
+      match /roles/{roleId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(roleId) && isActiveMember(orgId);
+        allow list: if isVerified() && isActiveMember(orgId);
+        allow create: if isVerified() && isValidId(orgId) && isValidId(roleId)
+          && isValidRoleDef(incoming()) && isOrgAdmin(orgId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(orgId) && isValidId(roleId)
+          && isValidRoleDef(incoming()) && isOrgAdmin(orgId)
+          && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'permissions', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(roleId) && isOrgAdmin(orgId);
+      }
+
+      // Financial Transactions
+      match /transactions/{txId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(txId) && canReadModule(orgId, 'finance');
+        allow list: if isVerified() && canReadModule(orgId, 'finance');
+        allow create: if isVerified() && isValidId(orgId) && isValidId(txId)
+          && isValidTransaction(incoming()) && canWriteModule(orgId, 'finance')
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(orgId) && isValidId(txId)
+          && isValidTransaction(incoming()) && canWriteModule(orgId, 'finance')
+          && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['type', 'category', 'amount', 'date', 'description', 'reference', 'status', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(txId) && isOrgAdmin(orgId);
+      }
+
+      // Budgets
+      match /budgets/{budgetId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(budgetId) && canReadModule(orgId, 'finance');
+        allow list: if isVerified() && canReadModule(orgId, 'finance');
+        allow create: if isVerified() && isValidId(orgId) && isValidId(budgetId)
+          && isValidBudget(incoming()) && canWriteModule(orgId, 'finance')
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(orgId) && isValidId(budgetId)
+          && isValidBudget(incoming()) && canWriteModule(orgId, 'finance')
+          && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'limitAmount', 'period', 'startDate', 'endDate', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(budgetId) && isOrgAdmin(orgId);
+      }
+
+      // Invoices & Quotations
+      match /invoices/{invoiceId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(invoiceId) && (canReadModule(orgId, 'finance') || canReadModule(orgId, 'sales'));
+        allow list: if isVerified() && (canReadModule(orgId, 'finance') || canReadModule(orgId, 'sales'));
+        allow create: if isVerified() && isValidId(orgId) && isValidId(invoiceId)
+          && isValidInvoice(incoming()) && (canWriteModule(orgId, 'finance') || canWriteModule(orgId, 'sales'))
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(orgId) && isValidId(invoiceId)
+          && isValidInvoice(incoming()) && (canWriteModule(orgId, 'finance') || canWriteModule(orgId, 'sales'))
+          && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['invoiceNumber', 'docType', 'customerId', 'customerName', 'issueDate', 'dueDate', 'subtotal', 'taxAmount', 'total', 'amountPaid', 'status', 'items', 'notes', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(invoiceId) && isOrgAdmin(orgId);
+      }
+
+      // Inventory Products & Services
+      match /products/{productId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(productId) && canReadModule(orgId, 'inventory');
+        allow list: if isVerified() && canReadModule(orgId, 'inventory');
+        allow create: if isVerified() && isValidId(orgId) && isValidId(productId)
+          && isValidProduct(incoming()) && canWriteModule(orgId, 'inventory')
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(orgId) && isValidId(productId)
+          && isValidProduct(incoming()) && (canWriteModule(orgId, 'inventory') || canWriteModule(orgId, 'sales') || canWriteModule(orgId, 'procurement'))
+          && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (canWriteModule(orgId, 'inventory') && incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'type', 'category', 'unitPrice', 'costPrice', 'stockQty', 'reorderLevel', 'unit', 'supplierId', 'description', 'updatedAt']))
+            || ((canWriteModule(orgId, 'sales') || canWriteModule(orgId, 'procurement')) && incoming().diff(existing()).affectedKeys().hasOnly(['stockQty', 'updatedAt']))
+          );
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(productId) && isOrgAdmin(orgId);
+      }
+
+      // Stock Movements (append-only audit log)
+      match /stockMovements/{movementId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(movementId) && canReadModule(orgId, 'inventory');
+        allow list: if isVerified() && canReadModule(orgId, 'inventory');
+        allow create: if isVerified() && isValidId(orgId) && isValidId(movementId)
+          && isValidStockMovement(incoming())
+          && (canWriteModule(orgId, 'inventory') || canWriteModule(orgId, 'sales') || canWriteModule(orgId, 'procurement'))
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update, delete: if false;
+      }
+
+      // Customers (CRM)
+      match /customers/{customerId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(customerId) && (canReadModule(orgId, 'customers') || canReadModule(orgId, 'sales'));
+        allow list: if isVerified() && (canReadModule(orgId, 'customers') || canReadModule(orgId, 'sales'));
+        allow create: if isVerified() && isValidId(orgId) && isValidId(customerId)
+          && isValidCustomer(incoming()) && canWriteModule(orgId, 'customers')
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(orgId) && isValidId(customerId)
+          && isValidCustomer(incoming()) && canWriteModule(orgId, 'customers')
+          && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'company', 'email', 'phone', 'address', 'segment', 'status', 'notes', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(customerId) && isOrgAdmin(orgId);
+      }
+
+      // Customer Communications
+      match /communications/{commId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(commId) && canReadModule(orgId, 'customers');
+        allow list: if isVerified() && canReadModule(orgId, 'customers');
+        allow create: if isVerified() && isValidId(orgId) && isValidId(commId)
+          && isValidCommunication(incoming()) && canWriteModule(orgId, 'customers')
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(commId) && isOrgAdmin(orgId);
+      }
+
+      // Sales Leads
+      match /leads/{leadId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(leadId) && (canReadModule(orgId, 'sales') || canReadModule(orgId, 'customers'));
+        allow list: if isVerified() && (canReadModule(orgId, 'sales') || canReadModule(orgId, 'customers'));
+        allow create: if isVerified() && isValidId(orgId) && isValidId(leadId)
+          && isValidLead(incoming()) && canWriteModule(orgId, 'sales')
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(orgId) && isValidId(leadId)
+          && isValidLead(incoming()) && canWriteModule(orgId, 'sales')
+          && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'customerName', 'company', 'email', 'estimatedValue', 'stage', 'probability', 'expectedCloseDate', 'assignedTo', 'notes', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(leadId) && isOrgManagerOrAdmin(orgId);
+      }
+
+      // Sales Orders
+      match /sales/{saleId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(saleId) && canReadModule(orgId, 'sales');
+        allow list: if isVerified() && canReadModule(orgId, 'sales');
+        allow create: if isVerified() && isValidId(orgId) && isValidId(saleId)
+          && isValidSale(incoming()) && canWriteModule(orgId, 'sales')
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(orgId) && isValidId(saleId)
+          && isValidSale(incoming()) && canWriteModule(orgId, 'sales')
+          && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'invoiceId', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(saleId) && isOrgAdmin(orgId);
+      }
+
+      // Suppliers
+      match /suppliers/{supplierId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(supplierId) && canReadModule(orgId, 'procurement');
+        allow list: if isVerified() && canReadModule(orgId, 'procurement');
+        allow create: if isVerified() && isValidId(orgId) && isValidId(supplierId)
+          && isValidSupplier(incoming()) && canWriteModule(orgId, 'procurement')
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(orgId) && isValidId(supplierId)
+          && isValidSupplier(incoming()) && canWriteModule(orgId, 'procurement')
+          && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'contactName', 'email', 'phone', 'address', 'category', 'rating', 'paymentTerms', 'status', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(supplierId) && isOrgAdmin(orgId);
+      }
+
+      // Purchase Orders
+      match /purchaseOrders/{poId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(poId) && canReadModule(orgId, 'procurement');
+        allow list: if isVerified() && canReadModule(orgId, 'procurement');
+        allow create: if isVerified() && isValidId(orgId) && isValidId(poId)
+          && isValidPurchaseOrder(incoming()) && canWriteModule(orgId, 'procurement')
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(orgId) && isValidId(poId)
+          && isValidPurchaseOrder(incoming()) && canWriteModule(orgId, 'procurement')
+          && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'amountPaid', 'expectedDate', 'notes', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(poId) && isOrgAdmin(orgId);
+      }
+
+      // Departments
+      match /departments/{deptId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(deptId) && canReadModule(orgId, 'employees');
+        allow list: if isVerified() && canReadModule(orgId, 'employees');
+        allow create: if isVerified() && isValidId(orgId) && isValidId(deptId)
+          && isValidDepartment(incoming()) && isOrgManagerOrAdmin(orgId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(orgId) && isValidId(deptId)
+          && isValidDepartment(incoming()) && isOrgManagerOrAdmin(orgId)
+          && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'headName', 'budget', 'description', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(deptId) && isOrgAdmin(orgId);
+      }
+
+      // Employees (directory profile) + Isolated Private PII/Salary subcollection
+      match /employees/{employeeId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(employeeId) && canReadModule(orgId, 'employees');
+        allow list: if isVerified() && canReadModule(orgId, 'employees');
+        allow create: if isVerified() && isValidId(orgId) && isValidId(employeeId)
+          && isValidEmployee(incoming()) && isOrgManagerOrAdmin(orgId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(orgId) && isValidId(employeeId)
+          && isValidEmployee(incoming()) && isOrgManagerOrAdmin(orgId)
+          && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'department', 'position', 'status', 'hireDate', 'managerName', 'workEmail', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(employeeId) && isOrgAdmin(orgId);
+
+        // Confidential PII & compensation (Admin only)
+        match /private/{docId} {
+          allow get: if isVerified() && isValidId(orgId) && isValidId(employeeId) && isValidId(docId) && isOrgAdmin(orgId);
+          allow create, update: if isVerified() && isValidId(orgId) && isValidId(employeeId) && isValidId(docId)
+            && isValidEmployeePrivate(incoming()) && isOrgAdmin(orgId)
+            && incoming().updatedAt == request.time;
+          allow delete: if isVerified() && isValidId(orgId) && isValidId(employeeId) && isValidId(docId) && isOrgAdmin(orgId);
+        }
+      }
+
+      // Attendance
+      match /attendance/{attendanceId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(attendanceId) && canReadModule(orgId, 'employees');
+        allow list: if isVerified() && canReadModule(orgId, 'employees');
+        allow create: if isVerified() && isValidId(orgId) && isValidId(attendanceId)
+          && isValidAttendance(incoming()) && canWriteModule(orgId, 'employees')
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(attendanceId) && isOrgAdmin(orgId);
+      }
+
+      // Leave Requests
+      match /leaveRequests/{leaveId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(leaveId) && canReadModule(orgId, 'employees');
+        allow list: if isVerified() && canReadModule(orgId, 'employees');
+        allow create: if isVerified() && isValidId(orgId) && isValidId(leaveId)
+          && isValidLeaveRequest(incoming()) && isActiveMember(orgId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().status == 'pending'
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(orgId) && isValidId(leaveId)
+          && isValidLeaveRequest(incoming()) && isOrgManagerOrAdmin(orgId)
+          && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(leaveId) && isOrgAdmin(orgId);
+      }
+
+      // Payroll Runs (strictly Admin only)
+      match /payrollRuns/{runId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(runId) && isOrgAdmin(orgId);
+        allow list: if isVerified() && isOrgAdmin(orgId);
+        allow create: if isVerified() && isValidId(orgId) && isValidId(runId)
+          && isValidPayrollRun(incoming()) && isOrgAdmin(orgId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(orgId) && isValidId(runId)
+          && isValidPayrollRun(incoming()) && isOrgAdmin(orgId)
+          && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'grossPay', 'deductions', 'netPay', 'payDate', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(runId) && isOrgAdmin(orgId);
+      }
+
+      // Performance Reviews (Manager or Admin only)
+      match /performanceReviews/{reviewId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(reviewId) && isOrgManagerOrAdmin(orgId);
+        allow list: if isVerified() && isOrgManagerOrAdmin(orgId);
+        allow create: if isVerified() && isValidId(orgId) && isValidId(reviewId)
+          && isValidPerformanceReview(incoming()) && isOrgManagerOrAdmin(orgId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(reviewId) && isOrgAdmin(orgId);
+      }
+
+      // Projects
+      match /projects/{projectId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(projectId) && canReadModule(orgId, 'projects');
+        allow list: if isVerified() && canReadModule(orgId, 'projects');
+        allow create: if isVerified() && isValidId(orgId) && isValidId(projectId)
+          && isValidProject(incoming()) && canWriteModule(orgId, 'projects')
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(orgId) && isValidId(projectId)
+          && isValidProject(incoming()) && canWriteModule(orgId, 'projects')
+          && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'status', 'budget', 'spent', 'startDate', 'endDate', 'ownerName', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(projectId) && isOrgAdmin(orgId);
+      }
+
+      // Tasks
+      match /tasks/{taskId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(taskId) && canReadModule(orgId, 'projects');
+        allow list: if isVerified() && canReadModule(orgId, 'projects');
+        allow create: if isVerified() && isValidId(orgId) && isValidId(taskId)
+          && isValidTask(incoming()) && canWriteModule(orgId, 'projects')
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(orgId) && isValidId(taskId)
+          && isValidTask(incoming()) && (canWriteModule(orgId, 'projects') || isActiveMember(orgId))
+          && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (canWriteModule(orgId, 'projects') && incoming().diff(existing()).affectedKeys().hasOnly(['projectId', 'projectName', 'title', 'description', 'assigneeName', 'priority', 'status', 'dueDate', 'updatedAt']))
+            || (isActiveMember(orgId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          );
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(taskId) && isOrgManagerOrAdmin(orgId);
+      }
+
+      // Audit Logs (append-only)
+      match /auditLogs/{logId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(logId) && isOrgAdmin(orgId);
+        allow list: if isVerified() && isOrgAdmin(orgId);
+        allow create: if isVerified() && isValidId(orgId) && isValidId(logId)
+          && isValidAuditLog(incoming()) && isActiveMember(orgId)
+          && incoming().createdAt == request.time;
+        allow update, delete: if false;
+      }
+
+      // AI Proposals (human-in-the-loop approval required)
+      match /aiProposals/{proposalId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(proposalId) && canReadModule(orgId, 'ai');
+        allow list: if isVerified() && canReadModule(orgId, 'ai');
+        allow create: if isVerified() && isValidId(orgId) && isValidId(proposalId)
+          && isValidAiProposal(incoming()) && canReadModule(orgId, 'ai')
+          && incoming().requestedBy == request.auth.uid
+          && incoming().status == 'pending'
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(orgId) && isValidId(proposalId)
+          && isValidAiProposal(incoming()) && isOrgManagerOrAdmin(orgId)
+          && existing().status == 'pending'
+          && incoming().requestedBy == existing().requestedBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(proposalId) && isOrgAdmin(orgId);
+      }
+
+      // Chart of Accounts
+      match /accounts/{accountId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(accountId) && canReadModule(orgId, 'finance');
+        allow list: if isVerified() && canReadModule(orgId, 'finance');
+        allow create: if isVerified() && isValidId(orgId) && isValidId(accountId)
+          && isValidLedgerAccount(incoming()) && canWriteModule(orgId, 'finance')
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(orgId) && isValidId(accountId)
+          && isValidLedgerAccount(incoming()) && canWriteModule(orgId, 'finance')
+          && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(accountId) && isOrgAdmin(orgId);
+      }
+
+      // Double-entry Journal Entries (posted entries are immutable; correct via reversal only)
+      match /journalEntries/{entryId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(entryId) && canReadModule(orgId, 'finance');
+        allow list: if isVerified() && canReadModule(orgId, 'finance');
+        allow create: if isVerified() && isValidId(orgId) && isValidId(entryId)
+          && isValidJournalEntry(incoming()) && canWriteModule(orgId, 'finance')
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(orgId) && isValidId(entryId)
+          && isValidJournalEntry(incoming()) && canWriteModule(orgId, 'finance')
+          && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (existing().status == 'draft' && incoming().status == 'posted' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'postedAt', 'updatedAt']))
+            || (existing().status == 'posted' && incoming().status == 'reversed' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reversedById', 'updatedAt']))
+          );
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(entryId) && isOrgAdmin(orgId) && existing().status == 'draft';
+      }
+
+      // Controlled Document Register (backward-compatible read for active members missing 'documents' key)
+      match /documents/{docId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(docId) && (canReadModule(orgId, 'documents') || isActiveMember(orgId));
+        allow list: if isVerified() && (canReadModule(orgId, 'documents') || isActiveMember(orgId));
+        allow create: if isVerified() && isValidId(orgId) && isValidId(docId)
+          && isValidDocumentRecord(incoming()) && (canWriteModule(orgId, 'documents') || isOrgManagerOrAdmin(orgId))
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(orgId) && isValidId(docId)
+          && isValidDocumentRecord(incoming()) && (canWriteModule(orgId, 'documents') || isOrgManagerOrAdmin(orgId))
+          && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'version', 'status', 'linkedModule', 'linkedEntityName', 'externalUrl', 'contentNotes', 'ownerName', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(docId) && isOrgAdmin(orgId);
+      }
+
+      // Workflow Automation Rules
+      match /workflows/{ruleId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(ruleId) && isOrgManagerOrAdmin(orgId);
+        allow list: if isVerified() && isOrgManagerOrAdmin(orgId);
+        allow create: if isVerified() && isValidId(orgId) && isValidId(ruleId)
+          && isValidWorkflowRule(incoming()) && isOrgManagerOrAdmin(orgId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(orgId) && isValidId(ruleId)
+          && isValidWorkflowRule(incoming()) && isOrgManagerOrAdmin(orgId)
+          && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'triggerType', 'thresholdValue', 'actionSummary', 'targetModule', 'requiresApproval', 'enabled', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(ruleId) && isOrgAdmin(orgId);
+      }
+
+      // Workflow Execution Logs (append-only)
+      match /workflowExecutions/{execId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(execId) && isOrgManagerOrAdmin(orgId);
+        allow list: if isVerified() && isOrgManagerOrAdmin(orgId);
+        allow create: if isVerified() && isValidId(orgId) && isValidId(execId)
+          && isValidWorkflowExecution(incoming()) && isOrgManagerOrAdmin(orgId)
+          && incoming().executedBy == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update, delete: if false;
+      }
+
+      // AI Execution History & Feedback
+      match /aiLogs/{logId} {
+        allow get: if isVerified() && isValidId(orgId) && isValidId(logId) && canReadModule(orgId, 'ai');
+        allow list: if isVerified() && canReadModule(orgId, 'ai');
+        allow create: if isVerified() && isValidId(orgId) && isValidId(logId)
+          && isValidAiLogEntry(incoming()) && canReadModule(orgId, 'ai')
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if isVerified() && isValidId(orgId) && isValidId(logId)
+          && isValidAiLogEntry(incoming()) && existing().createdBy == request.auth.uid
+          && incoming().diff(existing()).affectedKeys().hasOnly(['feedback']);
+        allow delete: if isVerified() && isValidId(orgId) && isValidId(logId) && isOrgAdmin(orgId);
+      }
+    }
+
+    // ---------- SaaS Subscription & Billing Collections ----------
+    // All billing writes are restricted to Platform Administrators (or server-side billing service).
+    // Clients can never forge subscription statuses, entitlements, payments, credits, or webhooks.
+
+    match /subscriptionPlans/{planId} {
+      allow read: if true;
+      allow write: if isPlatformAdmin();
+    }
+
+    match /planFeatures/{featureId} {
+      allow read: if true;
+      allow write: if isPlatformAdmin();
+    }
+
+    match /featureEntitlements/{entitlementId} {
+      allow get: if isVerified() && (isPlatformAdmin() || (resource.data.orgId is string && isActiveMember(resource.data.orgId)));
+      allow list: if isPlatformAdmin();
+      allow write: if isPlatformAdmin();
+    }
+
+    match /organizationSubscriptions/{orgId} {
+      allow get: if isVerified() && isValidId(orgId) && (isOrgAdmin(orgId) || isPlatformAdmin());
+      allow list: if isPlatformAdmin();
+      allow write: if isPlatformAdmin();
+    }
+
+    match /subscriptionInvoices/{invoiceId} {
+      allow get: if isVerified() && (isPlatformAdmin() || (resource.data.orgId is string && isOrgAdmin(resource.data.orgId)));
+      allow list: if isPlatformAdmin();
+      allow write: if isPlatformAdmin();
+    }
+
+    match /subscriptionPayments/{paymentId} {
+      allow get: if isVerified() && (isPlatformAdmin() || (resource.data.orgId is string && isOrgAdmin(resource.data.orgId)));
+      allow list: if isPlatformAdmin();
+      allow write: if isPlatformAdmin();
+    }
+
+    match /paymentAttempts/{attemptId} {
+      allow read, write: if isPlatformAdmin();
+    }
+
+    match /paymentWebhookEvents/{eventId} {
+      allow read, write: if isPlatformAdmin();
+    }
+
+    match /paymentProviderConfigurations/{providerId} {
+      allow read, write: if isPlatformAdmin();
+    }
+
+    match /customerPaymentMethods/{methodId} {
+      allow get: if isVerified() && (isPlatformAdmin() || (resource.data.orgId is string && isOrgAdmin(resource.data.orgId)));
+      allow list: if isPlatformAdmin();
+      allow write: if isPlatformAdmin();
+    }
+
+    match /usageRecords/{recordId} {
+      allow get: if isVerified() && (isPlatformAdmin() || (resource.data.orgId is string && isOrgAdmin(resource.data.orgId)));
+      allow list: if isPlatformAdmin();
+      allow write: if isPlatformAdmin();
+    }
+
+    match /usageBudgets/{orgId} {
+      allow get: if isVerified() && isValidId(orgId) && (isOrgAdmin(orgId) || isPlatformAdmin());
+      allow list: if isPlatformAdmin();
+      allow write: if isPlatformAdmin();
+    }
+
+    match /aiCreditTransactions/{txId} {
+      allow get: if isVerified() && (isPlatformAdmin() || (resource.data.orgId is string && isOrgAdmin(resource.data.orgId)));
+      allow list: if isPlatformAdmin();
+      allow write: if isPlatformAdmin();
+    }
+
+    match /discounts/{discountId} {
+      allow read: if isPlatformAdmin();
+      allow write: if isPlatformAdmin();
+    }
+
+    match /coupons/{couponId} {
+      allow read: if isPlatformAdmin();
+      allow write: if isPlatformAdmin();
+    }
+
+    match /billingProfiles/{orgId} {
+      allow get: if isVerified() && isValidId(orgId) && (isOrgAdmin(orgId) || isPlatformAdmin());
+      allow list: if isPlatformAdmin();
+      allow write: if isPlatformAdmin();
+    }
+
+    match /refundRecords/{refundId} {
+      allow read, write: if isPlatformAdmin();
+    }
+
+    match /subscriptionAuditLogs/{logId} {
+      allow read: if isPlatformAdmin();
+      allow write: if false;
+    }
+  }
+}

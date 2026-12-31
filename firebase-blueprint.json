@@ -1,0 +1,623 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account metadata and active organization pointer.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "orgId": { "type": "string", "maxLength": 128 },
+        "preferences": { "type": "object", "description": "Per-user appearance preferences (theme, accent, density, textScale, sidebarMode, sidebarCollapsed, motion, background)." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "Organization": {
+      "title": "Organization",
+      "description": "Root enterprise organization settings.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "industry": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 3, "pattern": "^[A-Z]{3}$" },
+        "fiscalYearStart": { "type": "number" },
+        "taxRate": { "type": "number" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "industry", "currency", "fiscalYearStart", "taxRate", "ownerId", "createdAt", "updatedAt"]
+    },
+    "Member": {
+      "title": "Member",
+      "description": "Organization member profile and RBAC role assignment.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "manager", "employee", "custom"] },
+        "customRoleName": { "type": "string", "maxLength": 60 },
+        "department": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["active", "invited", "suspended"] },
+        "permissions": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "status", "permissions", "createdAt", "updatedAt"]
+    },
+    "RoleDefinition": {
+      "title": "RoleDefinition",
+      "description": "Customizable role template with module permissions.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 300 },
+        "permissions": { "type": "object" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "permissions", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Income or expense ledger entry.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["income", "expense"] },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "maxLength": 20 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "reference": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["cleared", "pending", "void"] },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "category", "amount", "date", "description", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Budget": {
+      "title": "Budget",
+      "description": "Category budget allocation for a reporting period.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "limitAmount": { "type": "number" },
+        "period": { "type": "string", "enum": ["monthly", "quarterly", "annual"] },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "endDate": { "type": "string", "maxLength": 20 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "category", "limitAmount", "period", "startDate", "endDate", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Customer invoice or quotation with payment tracking.",
+      "type": "object",
+      "properties": {
+        "invoiceNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "docType": { "type": "string", "enum": ["invoice", "quotation"] },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "issueDate": { "type": "string", "maxLength": 20 },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "subtotal": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "total": { "type": "number" },
+        "amountPaid": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "sent", "partial", "paid", "overdue", "cancelled"] },
+        "items": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["invoiceNumber", "docType", "customerName", "issueDate", "dueDate", "subtotal", "taxAmount", "total", "amountPaid", "status", "items", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Inventory product or service item.",
+      "type": "object",
+      "properties": {
+        "sku": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "type": { "type": "string", "enum": ["product", "service"] },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "unitPrice": { "type": "number" },
+        "costPrice": { "type": "number" },
+        "stockQty": { "type": "number" },
+        "reorderLevel": { "type": "number" },
+        "unit": { "type": "string", "maxLength": 24 },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "description": { "type": "string", "maxLength": 400 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sku", "name", "type", "category", "unitPrice", "costPrice", "stockQty", "reorderLevel", "unit", "createdBy", "createdAt", "updatedAt"]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Immutable stock movement audit log entry.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "changeQty": { "type": "number" },
+        "previousQty": { "type": "number" },
+        "newQty": { "type": "number" },
+        "reason": { "type": "string", "enum": ["sale", "purchase", "adjustment", "return"] },
+        "reference": { "type": "string", "maxLength": 80 },
+        "note": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "productName", "changeQty", "previousQty", "newQty", "reason", "createdBy", "createdAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "CRM customer profile.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "company": { "type": "string", "maxLength": 140 },
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 240 },
+        "segment": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["active", "inactive", "lead"] },
+        "notes": { "type": "string", "maxLength": 600 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Communication": {
+      "title": "Communication",
+      "description": "Customer communication log and follow-up record.",
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 140 },
+        "channel": { "type": "string", "enum": ["email", "phone", "meeting", "note"] },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "summary": { "type": "string", "maxLength": 1000 },
+        "followUpDate": { "type": "string", "maxLength": 20 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["customerId", "channel", "subject", "summary", "createdBy", "createdAt"]
+    },
+    "Lead": {
+      "title": "Lead",
+      "description": "Sales pipeline opportunity.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "company": { "type": "string", "maxLength": 140 },
+        "email": { "type": "string", "maxLength": 200 },
+        "estimatedValue": { "type": "number" },
+        "stage": { "type": "string", "enum": ["new", "qualified", "proposal", "negotiation", "won", "lost"] },
+        "probability": { "type": "number" },
+        "expectedCloseDate": { "type": "string", "maxLength": 20 },
+        "assignedTo": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "customerName", "estimatedValue", "stage", "probability", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Sale": {
+      "title": "Sale",
+      "description": "Completed or pending sales order.",
+      "type": "object",
+      "properties": {
+        "orderNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "date": { "type": "string", "maxLength": 20 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "total": { "type": "number" },
+        "status": { "type": "string", "enum": ["completed", "pending", "cancelled"] },
+        "invoiceId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderNumber", "customerName", "date", "items", "subtotal", "taxAmount", "total", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Vendor or supplier profile.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "contactName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 240 },
+        "category": { "type": "string", "maxLength": 80 },
+        "rating": { "type": "number" },
+        "paymentTerms": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "rating", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PurchaseOrder": {
+      "title": "PurchaseOrder",
+      "description": "Procurement purchase order and receiving record.",
+      "type": "object",
+      "properties": {
+        "poNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "supplierName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "orderDate": { "type": "string", "maxLength": 20 },
+        "expectedDate": { "type": "string", "maxLength": 20 },
+        "items": { "type": "array" },
+        "total": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "ordered", "received", "cancelled"] },
+        "paymentStatus": { "type": "string", "enum": ["unpaid", "partial", "paid"] },
+        "amountPaid": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["poNumber", "supplierName", "orderDate", "items", "total", "status", "paymentStatus", "amountPaid", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Department": {
+      "title": "Department",
+      "description": "Organizational department.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "headName": { "type": "string", "maxLength": 120 },
+        "budget": { "type": "number" },
+        "description": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "budget", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Employee": {
+      "title": "Employee",
+      "description": "Employee non-sensitive directory record.",
+      "type": "object",
+      "properties": {
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "position": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "status": { "type": "string", "enum": ["active", "on_leave", "terminated"] },
+        "hireDate": { "type": "string", "maxLength": 20 },
+        "managerName": { "type": "string", "maxLength": 120 },
+        "workEmail": { "type": "string", "maxLength": 200 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fullName", "department", "position", "status", "hireDate", "createdBy", "createdAt", "updatedAt"]
+    },
+    "EmployeePrivate": {
+      "title": "EmployeePrivate",
+      "description": "Restricted confidential employee PII and compensation.",
+      "type": "object",
+      "properties": {
+        "personalEmail": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 240 },
+        "baseSalary": { "type": "number" },
+        "payFrequency": { "type": "string", "enum": ["monthly", "biweekly", "weekly", "annual"] },
+        "bankReference": { "type": "string", "maxLength": 80 },
+        "taxIdLast4": { "type": "string", "maxLength": 8 },
+        "emergencyContact": { "type": "string", "maxLength": 140 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["baseSalary", "payFrequency", "updatedAt"]
+    },
+    "Attendance": {
+      "title": "Attendance",
+      "description": "Employee attendance record.",
+      "type": "object",
+      "properties": {
+        "employeeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "employeeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "date": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["present", "absent", "late", "remote"] },
+        "hoursWorked": { "type": "number" },
+        "note": { "type": "string", "maxLength": 200 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["employeeId", "employeeName", "date", "status", "hoursWorked", "createdBy", "createdAt"]
+    },
+    "LeaveRequest": {
+      "title": "LeaveRequest",
+      "description": "Employee leave request and approval status.",
+      "type": "object",
+      "properties": {
+        "employeeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "employeeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "leaveType": { "type": "string", "enum": ["annual", "sick", "personal", "unpaid"] },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "endDate": { "type": "string", "maxLength": 20 },
+        "days": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reason": { "type": "string", "maxLength": 400 },
+        "reviewedBy": { "type": "string", "maxLength": 120 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["employeeId", "employeeName", "leaveType", "startDate", "endDate", "days", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PayrollRun": {
+      "title": "PayrollRun",
+      "description": "Confidential payroll payment record (Admin only).",
+      "type": "object",
+      "properties": {
+        "period": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "payDate": { "type": "string", "maxLength": 20 },
+        "employeeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "employeeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "grossPay": { "type": "number" },
+        "deductions": { "type": "number" },
+        "netPay": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "approved", "paid"] },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["period", "payDate", "employeeId", "employeeName", "grossPay", "deductions", "netPay", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PerformanceReview": {
+      "title": "PerformanceReview",
+      "description": "Employee performance evaluation record.",
+      "type": "object",
+      "properties": {
+        "employeeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "employeeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "period": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "rating": { "type": "number" },
+        "summary": { "type": "string", "maxLength": 600 },
+        "goals": { "type": "string", "maxLength": 600 },
+        "reviewerName": { "type": "string", "maxLength": 120 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["employeeId", "employeeName", "period", "rating", "summary", "createdBy", "createdAt"]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "Enterprise project with budget tracking.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["planned", "active", "on_hold", "completed", "cancelled"] },
+        "budget": { "type": "number" },
+        "spent": { "type": "number" },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "endDate": { "type": "string", "maxLength": 20 },
+        "ownerName": { "type": "string", "maxLength": 120 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "status", "budget", "spent", "startDate", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Task": {
+      "title": "Task",
+      "description": "Project or operational task.",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string", "maxLength": 128 },
+        "projectName": { "type": "string", "maxLength": 140 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 500 },
+        "assigneeName": { "type": "string", "maxLength": 120 },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+        "status": { "type": "string", "enum": ["todo", "in_progress", "review", "done"] },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "priority", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only organization audit record.",
+      "type": "object",
+      "properties": {
+        "actorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "module": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorId", "actorEmail", "action", "module", "summary", "createdAt"]
+    },
+    "AiProposal": {
+      "title": "AiProposal",
+      "description": "AI-recommended consequential action requiring explicit human approval.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "rationale": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "actionType": { "type": "string", "enum": ["create_task", "restock_alert", "expense_review", "create_budget", "custom"] },
+        "targetModule": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "payloadSummary": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "requestedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "rationale", "actionType", "targetModule", "status", "requestedBy", "createdAt", "updatedAt"]
+    },
+    "LedgerAccount": {
+      "title": "LedgerAccount",
+      "description": "Double-entry Chart of Accounts ledger code.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "type": { "type": "string", "enum": ["asset", "liability", "equity", "revenue", "expense"] },
+        "description": { "type": "string", "maxLength": 200 },
+        "isSystem": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "type", "createdBy", "createdAt", "updatedAt"]
+    },
+    "JournalEntry": {
+      "title": "JournalEntry",
+      "description": "Balanced double-entry accounting journal entry with immutable posted state and controlled reversals.",
+      "type": "object",
+      "properties": {
+        "entryNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "date": { "type": "string", "maxLength": 20 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "reference": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["draft", "posted", "reversed"] },
+        "lines": { "type": "array" },
+        "totalDebit": { "type": "number" },
+        "totalCredit": { "type": "number" },
+        "reversalOfId": { "type": "string", "maxLength": 128 },
+        "reversedById": { "type": "string", "maxLength": 128 },
+        "postedAt": { "type": "string", "maxLength": 20 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entryNumber", "date", "description", "status", "lines", "totalDebit", "totalCredit", "createdBy", "createdAt", "updatedAt"]
+    },
+    "DocumentRecord": {
+      "title": "DocumentRecord",
+      "description": "Controlled business document metadata register with version tracking and safe external links.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": { "type": "string", "enum": ["contract", "invoice", "policy", "hr", "procurement", "report", "other"] },
+        "version": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "status": { "type": "string", "enum": ["draft", "active", "archived"] },
+        "linkedModule": { "type": "string", "maxLength": 40 },
+        "linkedEntityName": { "type": "string", "maxLength": 120 },
+        "externalUrl": { "type": "string", "maxLength": 500 },
+        "contentNotes": { "type": "string", "maxLength": 1000 },
+        "ownerName": { "type": "string", "maxLength": 120 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "version", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "WorkflowRule": {
+      "title": "WorkflowRule",
+      "description": "Configurable trigger-to-review automation rule.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "triggerType": { "type": "string", "enum": ["overdue_invoice", "low_stock", "overdue_task", "pending_leave", "budget_exceeded"] },
+        "thresholdValue": { "type": "number" },
+        "actionSummary": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "targetModule": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "requiresApproval": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "triggerType", "actionSummary", "targetModule", "requiresApproval", "enabled", "createdBy", "createdAt", "updatedAt"]
+    },
+    "WorkflowExecution": {
+      "title": "WorkflowExecution",
+      "description": "Append-only workflow rule evaluation log.",
+      "type": "object",
+      "properties": {
+        "ruleId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ruleName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "triggerType": { "type": "string", "enum": ["overdue_invoice", "low_stock", "overdue_task", "pending_leave", "budget_exceeded"] },
+        "matchedCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["completed", "needs_review", "no_match"] },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "executedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ruleId", "ruleName", "triggerType", "matchedCount", "status", "summary", "executedBy", "createdAt"]
+    },
+    "AiLogEntry": {
+      "title": "AiLogEntry",
+      "description": "Execution history log for AI specialist runs and user feedback.",
+      "type": "object",
+      "properties": {
+        "question": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "specialist": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "durationMs": { "type": "number" },
+        "summary": { "type": "string", "maxLength": 400 },
+        "toolCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["ok", "error"] },
+        "feedback": { "type": "string", "enum": ["up", "down"] },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["question", "specialist", "model", "durationMs", "summary", "toolCount", "status", "createdBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Private user profiles." },
+    "/organizations/{orgId}": { "schema": { "$ref": "#/entities/Organization" }, "description": "Organization root configuration." },
+    "/organizations/{orgId}/members/{memberId}": { "schema": { "$ref": "#/entities/Member" }, "description": "Organization membership and RBAC." },
+    "/organizations/{orgId}/roles/{roleId}": { "schema": { "$ref": "#/entities/RoleDefinition" }, "description": "Custom roles." },
+    "/organizations/{orgId}/transactions/{txId}": { "schema": { "$ref": "#/entities/Transaction" }, "description": "Financial ledger." },
+    "/organizations/{orgId}/budgets/{budgetId}": { "schema": { "$ref": "#/entities/Budget" }, "description": "Department/category budgets." },
+    "/organizations/{orgId}/invoices/{invoiceId}": { "schema": { "$ref": "#/entities/Invoice" }, "description": "Invoices and quotations." },
+    "/organizations/{orgId}/accounts/{accountId}": { "schema": { "$ref": "#/entities/LedgerAccount" }, "description": "Chart of Accounts." },
+    "/organizations/{orgId}/journalEntries/{entryId}": { "schema": { "$ref": "#/entities/JournalEntry" }, "description": "Double-entry journal entries." },
+    "/organizations/{orgId}/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Inventory products and services." },
+    "/organizations/{orgId}/stockMovements/{movementId}": { "schema": { "$ref": "#/entities/StockMovement" }, "description": "Stock movement audit log." },
+    "/organizations/{orgId}/customers/{customerId}": { "schema": { "$ref": "#/entities/Customer" }, "description": "Customer CRM profiles." },
+    "/organizations/{orgId}/communications/{commId}": { "schema": { "$ref": "#/entities/Communication" }, "description": "Customer communication logs." },
+    "/organizations/{orgId}/leads/{leadId}": { "schema": { "$ref": "#/entities/Lead" }, "description": "Sales pipeline leads." },
+    "/organizations/{orgId}/sales/{saleId}": { "schema": { "$ref": "#/entities/Sale" }, "description": "Sales orders." },
+    "/organizations/{orgId}/suppliers/{supplierId}": { "schema": { "$ref": "#/entities/Supplier" }, "description": "Procurement suppliers." },
+    "/organizations/{orgId}/purchaseOrders/{poId}": { "schema": { "$ref": "#/entities/PurchaseOrder" }, "description": "Purchase orders." },
+    "/organizations/{orgId}/departments/{deptId}": { "schema": { "$ref": "#/entities/Department" }, "description": "Organization departments." },
+    "/organizations/{orgId}/employees/{employeeId}": { "schema": { "$ref": "#/entities/Employee" }, "description": "Employee directory records." },
+    "/organizations/{orgId}/employees/{employeeId}/private/{docId}": { "schema": { "$ref": "#/entities/EmployeePrivate" }, "description": "Confidential employee PII and payroll." },
+    "/organizations/{orgId}/attendance/{attendanceId}": { "schema": { "$ref": "#/entities/Attendance" }, "description": "Attendance logs." },
+    "/organizations/{orgId}/leaveRequests/{leaveId}": { "schema": { "$ref": "#/entities/LeaveRequest" }, "description": "Leave requests." },
+    "/organizations/{orgId}/payrollRuns/{runId}": { "schema": { "$ref": "#/entities/PayrollRun" }, "description": "Admin-only payroll records." },
+    "/organizations/{orgId}/performanceReviews/{reviewId}": { "schema": { "$ref": "#/entities/PerformanceReview" }, "description": "Manager/Admin performance reviews." },
+    "/organizations/{orgId}/projects/{projectId}": { "schema": { "$ref": "#/entities/Project" }, "description": "Projects." },
+    "/organizations/{orgId}/tasks/{taskId}": { "schema": { "$ref": "#/entities/Task" }, "description": "Tasks." },
+    "/organizations/{orgId}/documents/{docId}": { "schema": { "$ref": "#/entities/DocumentRecord" }, "description": "Controlled document register." },
+    "/organizations/{orgId}/workflows/{ruleId}": { "schema": { "$ref": "#/entities/WorkflowRule" }, "description": "Workflow automation rules." },
+    "/organizations/{orgId}/workflowExecutions/{execId}": { "schema": { "$ref": "#/entities/WorkflowExecution" }, "description": "Append-only workflow execution logs." },
+    "/organizations/{orgId}/auditLogs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Append-only audit trail." },
+    "/organizations/{orgId}/aiProposals/{proposalId}": { "schema": { "$ref": "#/entities/AiProposal" }, "description": "AI proposals requiring human approval." },
+    "/organizations/{orgId}/aiLogs/{logId}": { "schema": { "$ref": "#/entities/AiLogEntry" }, "description": "AI execution history and feedback." }
+  }
+}

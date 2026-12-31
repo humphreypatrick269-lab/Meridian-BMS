@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en" data-theme="light" data-accent="copper" data-density="comfortable" data-text-scale="standard" data-motion="standard" data-bg="warm_paper">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Meridian BMS — Enterprise Business Management System</title>
+    <meta name="description" content="Run your business with clarity. One intelligent workspace for double-entry accounting, finance, inventory, sales CRM, human resources, procurement, projects, workflows, documents, analytics, and AI business intelligence." />
+    <meta property="og:title" content="Meridian BMS — Enterprise Business Management System" />
+    <meta property="og:description" content="Run your business with clarity. One intelligent workspace for double-entry accounting, finance, inventory, sales CRM, human resources, procurement, projects, workflows, documents, analytics, and AI business intelligence." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=IBM+Plex+Mono:wght@400;500;600&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script>
+      (function () {
+        try {
+          var uid = localStorage.getItem('meridian_bms_active_uid');
+          var key = uid ? 'meridian_bms_prefs_v2:' + uid : 'meridian_bms_prefs_v2:guest';
+          var raw = localStorage.getItem(key);
+          var p = raw ? JSON.parse(raw) : {};
+          var mode = p.theme === 'dark' || p.theme === 'system' ? p.theme : 'light';
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var resolved = mode === 'system' ? (prefersDark ? 'dark' : 'light') : mode;
+          var root = document.documentElement;
+          root.dataset.theme = resolved;
+          root.dataset.accent = p.accent || 'copper';
+          root.dataset.density = p.density || 'comfortable';
+          root.dataset.textScale = p.textScale || 'standard';
+          root.dataset.motion = p.motion || 'standard';
+          var bg = p.background || (resolved === 'dark' ? 'graphite' : 'warm_paper');
+          var isDarkBg = bg === 'graphite' || bg === 'deep_charcoal';
+          if (resolved === 'dark' && !isDarkBg) bg = 'graphite';
+          if (resolved === 'light' && isDarkBg) bg = 'warm_paper';
+          root.dataset.bg = bg;
+          root.style.colorScheme = resolved;
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

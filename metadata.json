@@ -1,0 +1,6 @@
+{
+  "name": "Meridian BMS",
+  "description": "Enterprise Business Management System centralizing finance, inventory, sales CRM, HR, procurement, projects, analytics, and role-aware AI business intelligence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
